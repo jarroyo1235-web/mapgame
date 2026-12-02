@@ -422,17 +422,12 @@ export const PhilippinePixelMap = React.forwardRef<
         const zoomBehavior = d3
           .zoom<SVGSVGElement, unknown>()
           .scaleExtent([1, 18])
-          .on('start', () => {
-            svg.classed('is-zooming', true);
-          })
+          .clickDistance(6)
           .on('zoom', (event) => {
             const { k } = event.transform;
             gRoot.attr('transform', event.transform.toString());
             gRoot.style('--inv-k', String(1 / k));
             gRoot.style('--dot-scale', String(1 / Math.pow(k, 0.72)));
-          })
-          .on('end', () => {
-            svg.classed('is-zooming', false);
           });
 
         zoomRef.current = zoomBehavior;

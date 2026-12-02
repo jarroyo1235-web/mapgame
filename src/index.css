@@ -204,11 +204,6 @@ svg#ph-map {
   will-change: transform;
 }
 
-.is-zooming .province,
-.is-zooming .capital-dot-group {
-  pointer-events: none;
-}
-
 .province {
   fill: var(--land-default);
   stroke: var(--land-stroke);
