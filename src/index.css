@@ -81,7 +81,7 @@ body,
   transition: transform 0.05s steps(2), background-color 0.1s ease;
 }
 
-.px-btn:hover {
+.px-btn:hover:not(:disabled) {
   background: #3a4466;
   border-color: var(--px-cyan-hi);
 }
@@ -93,11 +93,18 @@ body,
   outline-offset: 2px;
 }
 
-.px-btn:active {
+.px-btn:active:not(:disabled) {
   transform: translate(2px, 2px);
   box-shadow:
     inset 2px 2px 0 #121524,
     1px 1px 0 var(--px-black);
+}
+
+.px-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  color: var(--px-muted);
+  border-color: var(--px-border-mid);
 }
 
 .px-btn-primary {

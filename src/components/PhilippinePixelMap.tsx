@@ -465,7 +465,7 @@ export const PhilippinePixelMap = React.forwardRef<
                 targetPromptHighlight.provinceId === d._provinceId,
             ),
         )
-        .classed('is-inactive', (d) => Boolean(d._provinceId && mode === 'quiz' && !activeProvinceIds.has(d._provinceId)));
+        .classed('is-inactive', (d) => Boolean(d._provinceId && !activeProvinceIds.has(d._provinceId)));
 
       gDots.style('display', showDots ? 'inline' : 'none');
 
@@ -482,7 +482,7 @@ export const PhilippinePixelMap = React.forwardRef<
             targetPromptHighlight?.kind === 'dot' &&
             targetPromptHighlight.provinceId === p.id,
         )
-        .classed('is-inactive', (p) => mode === 'quiz' && !activeProvinceIds.has(p.id));
+        .classed('is-inactive', (p) => !activeProvinceIds.has(p.id));
 
       gMarkers.selectAll('*').remove();
 

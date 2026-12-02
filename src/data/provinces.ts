@@ -25,10 +25,16 @@ export type RecordsMap = Record<string, ScopeRecord>;
 
 export const MAX_TRIES = 3;
 export const POINTS_BY_TRY = [100, 60, 30] as const;
+export const HINT_PENALTY_FACTOR = 0.5;
 export const STREAK_STEP = 5;
 export const STREAK_BONUS_BASE = 50; // +50 at 5, +100 at 10, +150 at 15, ...
 export const STORAGE_KEY = 'kabiseras_pixel_records_v2';
 const LEGACY_STORAGE_KEY = 'kabiseras_pixel_records_v1';
+
+export function calculateQuestionPoints(wrongCount: number, hintUsed: boolean): number {
+  const raw = POINTS_BY_TRY[wrongCount] ?? 0;
+  return hintUsed ? Math.round(raw * HINT_PENALTY_FACTOR) : raw;
+}
 
 export const SCOPE_LABELS: Record<QuizScope, string> = {
   all: 'All PH (82)',

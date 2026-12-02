@@ -15,6 +15,7 @@ import {
 interface SummaryModalProps {
   score: number;
   streakBonusTotal: number;
+  hintsUsedCount?: number;
   elapsedMs: number;
   firstTryCount: number;
   totalCount: number;
@@ -34,6 +35,7 @@ interface SummaryModalProps {
 export const SummaryModal: React.FC<SummaryModalProps> = ({
   score,
   streakBonusTotal,
+  hintsUsedCount = 0,
   elapsedMs,
   firstTryCount,
   totalCount,
@@ -72,6 +74,12 @@ export const SummaryModal: React.FC<SummaryModalProps> = ({
             <span>
               {' '}
               · Streak Bonus: <span className="text-[#ffcd75]">+{streakBonusTotal} pts</span>
+            </span>
+          )}
+          {hintsUsedCount > 0 && (
+            <span>
+              {' '}
+              · Hints Used: <span className="text-[#ef7d57]">{hintsUsedCount}</span>
             </span>
           )}
         </p>

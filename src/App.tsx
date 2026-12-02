@@ -5,13 +5,13 @@ import type { FeatureCollection } from 'geojson';
 import phRegionsTopo from './data/ph-regions-topo.json';
 import {
   MAX_TRIES,
-  POINTS_BY_TRY,
   PROVINCES,
   PROVINCE_BY_ID,
   SCOPE_LABELS,
   STREAK_BONUS_BASE,
   STREAK_STEP,
   VARIATION_LABELS,
+  calculateQuestionPoints,
   clearRecords,
   formatMs,
   isTypedAnswerMatch,
@@ -132,6 +132,7 @@ export default function App() {
   const [awaitingNext, setAwaitingNext] = useState(false);
   const [revealedProvinceId, setRevealedProvinceId] = useState<string | null>(null);
   const [hintUsed, setHintUsed] = useState(false);
+  const [hintsUsedCount, setHintsUsedCount] = useState(0);
   const [typedGuess, setTypedGuess] = useState('');
   const [score, setScore] = useState(0);
   const [streakBonusTotal, setStreakBonusTotal] = useState(0);
@@ -158,10 +159,18 @@ export default function App() {
   const autoAdvanceRef = useRef<number | null>(null);
   const popupIdRef = useRef(0);
 
-  const activeProvinceIds = useMemo(
-    () => new Set(queue.map((q) => q.province.id)),
-    [queue],
-  );
+  const activeProvinceIds = useMemo(() => {
+    if (variation === 'study') {
+      if (scope === 'luzon' || scope === 'visayas' || scope === 'mindanao') {
+        return new Set(PROVINCES.filter((p) => p.island === scope).map((p) => p.id));
+      }
+      return new Set(PROVINCES.map((p) => p.id));
+    }
+    if (queue.length === 0) {
+      return new Set(PROVINCES.map((p) => p.id));
+    }
+    return new Set(queue.map((q) => q.province.id));
+  }, [queue, scope, variation]);
 
   const showToastMsg = useCallback(
     (message: string, variant: ToastState['variant'] = 'info') => {
@@ -211,6 +220,7 @@ export default function App() {
       setAwaitingNext(false);
       setRevealedProvinceId(null);
       setHintUsed(false);
+      setHintsUsedCount(0);
       setTypedGuess('');
       setScore(0);
       setStreakBonusTotal(0);
@@ -395,7 +405,7 @@ export default function App() {
     (question: QuizQuestion, popupX: number, popupY: number) => {
       const target = question.province;
       const tryIndex = wrongCount;
-      const basePts = POINTS_BY_TRY[tryIndex] ?? 0;
+      const basePts = calculateQuestionPoints(tryIndex, hintUsed);
       const status: ResultStatus =
         tryIndex === 0 ? 'try1' : tryIndex === 1 ? 'try2' : 'try3';
 
@@ -420,18 +430,19 @@ export default function App() {
         setFirstTryCount((c) => c + 1);
       }
 
+      const hintSuffix = hintUsed ? ', hint -50%' : '';
       if (hitStreakBonus) {
         play8BitSfx('bonus', soundEnabled);
         spawnPopup(popupX, popupY, `+${basePts} (+${bonusPts} BONUS!)`, '#ffcd75');
         showToastMsg(
-          `${nextStreak} STREAK! +${bonusPts} bonus pts (${target.capital} · ${target.id})`,
+          `${nextStreak} STREAK! +${bonusPts} bonus pts (${target.capital} · ${target.id}${hintSuffix})`,
           'good',
         );
       } else if (tryIndex === 0) {
         play8BitSfx('try1', soundEnabled);
-        spawnPopup(popupX, popupY, `+${basePts}!`, '#a7f070');
+        spawnPopup(popupX, popupY, `+${basePts}!`, hintUsed ? '#ffcd75' : '#a7f070');
         showToastMsg(
-          `Nice! ${target.capital} · ${target.id} (+${basePts} pts)`,
+          `Nice! ${target.capital} · ${target.id} (+${basePts} pts${hintSuffix})`,
           'good',
         );
       } else {
@@ -443,7 +454,7 @@ export default function App() {
           tryIndex === 1 ? '#ffcd75' : '#ef7d57',
         );
         showToastMsg(
-          `Found! ${target.capital} · ${target.id} (+${basePts} pts)`,
+          `Found! ${target.capital} · ${target.id} (+${basePts} pts${hintSuffix})`,
           'warn',
         );
       }
@@ -458,6 +469,7 @@ export default function App() {
     },
     [
       bestStreak,
+      hintUsed,
       proceedNext,
       score,
       showToastMsg,
@@ -719,6 +731,20 @@ export default function App() {
     }
   };
 
+  const activateHint = useCallback(() => {
+    if (variation === 'study' || roundEnded || awaitingNext || hintUsed) return;
+    setHintUsed(true);
+    setHintsUsedCount((c) => c + 1);
+  }, [awaitingNext, hintUsed, roundEnded, variation]);
+
+  const handleSelectScope = useCallback(
+    (nextScope: QuizScope) => {
+      setScope(nextScope);
+      startRound(nextScope, variation, inputMethod, null);
+    },
+    [inputMethod, startRound, variation],
+  );
+
   // Keyboard shortcuts (ignored while typing inside input)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -733,8 +759,8 @@ export default function App() {
       }
       if (isTypingInInput) return;
 
-      if (key === 'h' && variation !== 'study' && !roundEnded && !awaitingNext) {
-        setHintUsed(true);
+      if (key === 'h' && variation !== 'study' && !roundEnded && !awaitingNext && !hintUsed) {
+        activateHint();
       } else if (
         key === 's' &&
         variation !== 'study' &&
@@ -750,8 +776,10 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    activateHint,
     awaitingNext,
     currentQuestion,
+    hintUsed,
     proceedNext,
     revealAnswerAndPause,
     roundEnded,
@@ -761,7 +789,9 @@ export default function App() {
   ]);
 
   const triesLeft = Math.max(0, MAX_TRIES - wrongCount);
-  const currentWorth = awaitingNext ? 0 : (POINTS_BY_TRY[wrongCount] ?? 0);
+  const currentWorth = awaitingNext
+    ? 0
+    : calculateQuestionPoints(wrongCount, hintUsed);
   const activeVariationForRecords: Exclude<GameVariation, 'study'> =
     variation === 'study' ? 'capitals' : variation;
   const currentScopeRecord =
@@ -920,11 +950,7 @@ export default function App() {
               aria-label="Select region scope"
               className="px-select"
               value={scope}
-              onChange={(e) => {
-                const next = e.target.value as QuizScope;
-                setScope(next);
-                startRound(next, variation, inputMethod, null);
-              }}
+              onChange={(e) => handleSelectScope(e.target.value as QuizScope)}
             >
               {(Object.keys(SCOPE_LABELS) as QuizScope[]).map((k) => (
                 <option key={k} value={k}>
@@ -1070,7 +1096,7 @@ export default function App() {
       </header>
 
       {/* Target Prompt Dock */}
-      <div className="absolute top-[98px] max-md:top-auto max-md:bottom-16 left-1/2 -translate-x-1/2 z-19 w-[min(520px,calc(100%-24px))] pointer-events-none">
+      <div className="absolute top-[98px] max-md:top-auto max-md:bottom-[72px] left-1/2 -translate-x-1/2 z-19 w-[min(520px,calc(100%-24px))] pointer-events-none">
         <div
           ref={promptBoxRef}
           className={`px-box px-4 py-3 text-center pointer-events-auto ${
@@ -1104,10 +1130,16 @@ export default function App() {
           ) : (
             <>
               <div className="flex items-center justify-between gap-2 mb-1.5">
-                <span className="font-pixel-display text-[8px] sm:text-[9px] text-[#73eff7] tabular-nums">
+                <span
+                  className={`font-pixel-display text-[8px] sm:text-[9px] tabular-nums ${
+                    hintUsed ? 'text-[#ffcd75]' : 'text-[#73eff7]'
+                  }`}
+                >
                   {awaitingNext
                     ? 'OUT OF TRIES · +0 PTS'
-                    : `${promptContent.badge} · +${currentWorth} PTS`}
+                    : `${promptContent.badge} · +${currentWorth} PTS${
+                        hintUsed ? ' (HINT -50%)' : ''
+                      }`}
                 </span>
                 <span
                   className="inline-flex items-center gap-1"
@@ -1161,11 +1193,16 @@ export default function App() {
                   <>
                     <button
                       type="button"
-                      onClick={() => setHintUsed(true)}
+                      onClick={activateHint}
+                      disabled={hintUsed}
                       className="px-btn"
-                      title="Show clue (H)"
+                      title={
+                        hintUsed
+                          ? 'Hint already active (-50% pts on this question)'
+                          : 'Show clue (-50% points on this question) (H)'
+                      }
                     >
-                      Hint
+                      {hintUsed ? 'Hint Used (-50%)' : 'Hint (-50% pts)'}
                     </button>
                     <button
                       type="button"
@@ -1237,17 +1274,48 @@ export default function App() {
           <span>Revealed (+0)</span>
         </div>
         <div className="border-t border-dashed border-[#5a6988] mt-1 pt-1 text-[15px] text-[#ffcd75]">
-          Every 5 Streak = +50/+100...
+          5 Streak = +50/+100...
+        </div>
+        <div className="text-[15px] text-[#ef7d57]">
+          Hint = -50% pts
         </div>
       </aside>
+
+      {/* Map Island / Region Play Selector */}
+      <div
+        className="px-box absolute bottom-3 left-2 right-16 md:bottom-4 md:left-1/2 md:right-auto md:-translate-x-1/2 z-20 px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto max-w-[calc(100vw-80px)]"
+        role="group"
+        aria-label="Play by island region"
+      >
+        <span className="font-pixel-display text-[8px] text-[#73eff7] px-1 shrink-0">
+          PLAY:
+        </span>
+        {(Object.keys(SCOPE_LABELS) as QuizScope[]).map((scopeKey) => (
+          <button
+            key={scopeKey}
+            type="button"
+            onClick={() => handleSelectScope(scopeKey)}
+            className={`px-btn !px-2.5 !py-1.5 ${
+              scope === scopeKey ? 'px-btn-active' : ''
+            }`}
+            title={`Play ${SCOPE_LABELS[scopeKey]}`}
+          >
+            {SCOPE_LABELS[scopeKey]}
+          </button>
+        ))}
+      </div>
 
       {/* Camera & Zoom Controls */}
       <div className="absolute right-3 bottom-4 z-20 flex flex-col gap-2">
         <div className="px-box p-1.5 flex flex-col gap-1.5">
+          <span className="font-pixel-display text-[7px] text-[#94a3b8] text-center">
+            VIEW
+          </span>
           <button
             type="button"
             onClick={() => mapRef.current?.zoomToIsland('all')}
             className="px-btn !px-2.5 !py-1.5"
+            title="Zoom camera to All Philippines (keeps active round)"
           >
             PH
           </button>
@@ -1255,6 +1323,7 @@ export default function App() {
             type="button"
             onClick={() => mapRef.current?.zoomToIsland('luzon')}
             className="px-btn !px-2.5 !py-1.5"
+            title="Zoom camera to Luzon (keeps active round)"
           >
             LUZ
           </button>
@@ -1262,6 +1331,7 @@ export default function App() {
             type="button"
             onClick={() => mapRef.current?.zoomToIsland('visayas')}
             className="px-btn !px-2.5 !py-1.5"
+            title="Zoom camera to Visayas (keeps active round)"
           >
             VIS
           </button>
@@ -1269,6 +1339,7 @@ export default function App() {
             type="button"
             onClick={() => mapRef.current?.zoomToIsland('mindanao')}
             className="px-btn !px-2.5 !py-1.5"
+            title="Zoom camera to Mindanao (keeps active round)"
           >
             MIN
           </button>
@@ -1321,7 +1392,7 @@ export default function App() {
       {/* Toast Feedback */}
       {toast && (
         <div
-          className={`px-box fixed bottom-5 left-1/2 -translate-x-1/2 z-30 px-3.5 py-2 font-pixel-display text-[10px] leading-relaxed max-w-[calc(100vw-32px)] text-center ${
+          className={`px-box fixed md:bottom-[76px] max-md:top-24 left-1/2 -translate-x-1/2 z-30 px-3.5 py-2 font-pixel-display text-[10px] leading-relaxed max-w-[calc(100vw-32px)] text-center ${
             toast.variant === 'good'
               ? '!border-[#a7f070] text-[#a7f070]'
               : toast.variant === 'warn'
@@ -1340,6 +1411,7 @@ export default function App() {
         <SummaryModal
           score={score}
           streakBonusTotal={streakBonusTotal}
+          hintsUsedCount={hintsUsedCount}
           elapsedMs={finalElapsedMs}
           firstTryCount={firstTryCount}
           totalCount={queue.length}
