@@ -2,8 +2,10 @@ import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as d3 from 'd3';
 import type { Feature, GeoJsonProperties, Geometry } from 'geojson';
 import {
+  PROVINCES,
   PROVINCE_BY_ID,
   type IslandGroup,
+  type ProvinceInfo,
   type ResultStatus,
 } from '../data/provinces';
 import { PixelCompass } from './PixelIcons';
@@ -21,17 +23,12 @@ export interface PhilippinePixelMapHandle {
 
 interface PhilippinePixelMapProps {
   features: MapFeature[];
-  provinceFeatures: Map<string, MapFeature[]>;
   mode: 'quiz' | 'study';
   activeProvinceIds: Set<string>;
   results: Map<string, { status: ResultStatus; points: number }>;
   revealedProvinceId: string | null;
-  onFeatureClick: (
-    provinceId: string | null,
-    rawName: string,
-    clientX: number,
-    clientY: number,
-  ) => void;
+  onDotClick: (provinceId: string, clientX: number, clientY: number) => void;
+  onLandClick: (provinceId: string | null, rawName: string) => void;
 }
 
 interface TooltipState {
@@ -50,12 +47,12 @@ export const PhilippinePixelMap = React.forwardRef<
   (
     {
       features,
-      provinceFeatures,
       mode,
       activeProvinceIds,
       results,
       revealedProvinceId,
-      onFeatureClick,
+      onDotClick,
+      onLandClick,
     },
     ref,
   ) => {
@@ -66,6 +63,7 @@ export const PhilippinePixelMap = React.forwardRef<
     const pathGenRef = useRef<d3.GeoPath<unknown, d3.GeoPermissibleObjects> | null>(null);
     const zoomRef = useRef<d3.ZoomBehavior<SVGSVGElement, unknown> | null>(null);
     const gMapRef = useRef<d3.Selection<SVGGElement, unknown, null, undefined> | null>(null);
+    const gDotsRef = useRef<d3.Selection<SVGGElement, unknown, null, undefined> | null>(null);
     const gMarkerRef = useRef<d3.Selection<SVGGElement, unknown, null, undefined> | null>(null);
     const sizeRef = useRef<{ width: number; height: number }>({ width: 1200, height: 800 });
 
@@ -77,13 +75,13 @@ export const PhilippinePixelMap = React.forwardRef<
       line1: '',
     });
 
-    // Keep fresh callbacks/state in refs for D3 event handlers
     const latestRef = useRef({
       mode,
       results,
-      onFeatureClick,
+      onDotClick,
+      onLandClick,
     });
-    latestRef.current = { mode, results, onFeatureClick };
+    latestRef.current = { mode, results, onDotClick, onLandClick };
 
     const zoomToIsland = (camKey: 'all' | IslandGroup) => {
       const svgEl = svgRef.current;
@@ -131,16 +129,24 @@ export const PhilippinePixelMap = React.forwardRef<
           .call(zoomRef.current.scaleBy, factor);
       },
       flashWrong: (provinceId: string) => {
-        if (!gMapRef.current) return;
-        const sel = gMapRef.current.selectAll<SVGPathElement, MapFeature>(
-          `path.province[data-province="${CSS.escape(provinceId)}"]`,
-        );
-        sel.classed('flash-wrong', true);
-        setTimeout(() => sel.classed('flash-wrong', false), 280);
+        if (gMapRef.current) {
+          const provSel = gMapRef.current.selectAll<SVGPathElement, MapFeature>(
+            `path.province[data-province="${CSS.escape(provinceId)}"]`,
+          );
+          provSel.classed('flash-wrong', true);
+          setTimeout(() => provSel.classed('flash-wrong', false), 280);
+        }
+        if (gDotsRef.current) {
+          const dotSel = gDotsRef.current.selectAll<SVGGElement, ProvinceInfo>(
+            `g.capital-dot-group[data-province="${CSS.escape(provinceId)}"]`,
+          );
+          dotSel.classed('flash-wrong', true);
+          setTimeout(() => dotSel.classed('flash-wrong', false), 280);
+        }
       },
     }));
 
-    // Build / rebuild SVG map when features load or container resizes
+    // Build / rebuild SVG map and capital dots
     useEffect(() => {
       if (!features.length || !containerRef.current || !svgRef.current) return;
 
@@ -209,10 +215,13 @@ export const PhilippinePixelMap = React.forwardRef<
           .style('pointer-events', 'none');
 
         const gMap = gRoot.append('g').attr('class', 'provinces-layer');
+        const gDots = gRoot.append('g').attr('class', 'dots-layer');
         const gMarkers = gRoot.append('g').attr('class', 'markers-layer');
         gMapRef.current = gMap;
+        gDotsRef.current = gDots;
         gMarkerRef.current = gMarkers;
 
+        // Render Province Polygons
         gMap
           .selectAll<SVGPathElement, MapFeature>('path.province')
           .data(features)
@@ -221,7 +230,7 @@ export const PhilippinePixelMap = React.forwardRef<
           .attr('class', (d) => `province ${d._provinceId ? '' : 'is-neutral'}`)
           .attr('data-province', (d) => d._provinceId || '')
           .attr('d', (d) => pathGenerator(d) || '')
-          .on('mouseenter', (_event, d) => {
+          .on('mouseenter', (event: MouseEvent, d) => {
             if (d._provinceId) {
               gMap
                 .selectAll(`path.province[data-province="${CSS.escape(d._provinceId)}"]`)
@@ -231,8 +240,8 @@ export const PhilippinePixelMap = React.forwardRef<
             if (!d._provinceId) {
               setTooltip({
                 visible: true,
-                x: _event.clientX,
-                y: _event.clientY,
+                x: event.clientX,
+                y: event.clientY,
                 title: d._rawName,
                 line1: 'Not a province',
               });
@@ -244,19 +253,17 @@ export const PhilippinePixelMap = React.forwardRef<
             if (prov && (curMode === 'study' || curResults.has(d._provinceId))) {
               setTooltip({
                 visible: true,
-                x: _event.clientX,
-                y: _event.clientY,
-                title: prov.id.toUpperCase(),
-                line1: `Capital: ${prov.capital}${prov.note ? ` (${prov.note})` : ''}`,
+                x: event.clientX,
+                y: event.clientY,
+                title: `${prov.capital.toUpperCase()}`,
+                line1: `Province: ${prov.id}${prov.note ? ` (${prov.note})` : ''}`,
                 line2: prov.region,
               });
             }
           })
-          .on('mousemove', (event) => {
+          .on('mousemove', (event: MouseEvent) => {
             setTooltip((prev) =>
-              prev.visible
-                ? { ...prev, x: event.clientX, y: event.clientY }
-                : prev,
+              prev.visible ? { ...prev, x: event.clientX, y: event.clientY } : prev,
             );
           })
           .on('mouseleave', (_event, d) => {
@@ -269,19 +276,113 @@ export const PhilippinePixelMap = React.forwardRef<
           })
           .on('click', (event: MouseEvent, d) => {
             if (event.defaultPrevented) return;
-            latestRef.current.onFeatureClick(
-              d._provinceId,
-              d._rawName,
-              event.clientX,
-              event.clientY,
-            );
+            latestRef.current.onLandClick(d._provinceId, d._rawName);
           });
+
+        // Render Capital City Dots at exact projected [lng, lat]
+        const dotGroups = gDots
+          .selectAll<SVGGElement, ProvinceInfo>('g.capital-dot-group')
+          .data(PROVINCES, (p) => p.id)
+          .enter()
+          .append('g')
+          .attr('class', 'capital-dot-group')
+          .attr('data-province', (p) => p.id)
+          .attr('transform', (p) => {
+            const pt = projection([p.lng, p.lat]);
+            return pt ? `translate(${pt[0]}, ${pt[1]})` : 'translate(-999,-999)';
+          })
+          .on('mouseenter', (event: MouseEvent, p) => {
+            gMap
+              .selectAll(`path.province[data-province="${CSS.escape(p.id)}"]`)
+              .classed('is-hovered', true);
+            gDots
+              .selectAll(`g.capital-dot-group[data-province="${CSS.escape(p.id)}"]`)
+              .classed('is-hovered', true);
+
+            const { mode: curMode, results: curResults } = latestRef.current;
+            if (curMode === 'study' || curResults.has(p.id)) {
+              setTooltip({
+                visible: true,
+                x: event.clientX,
+                y: event.clientY,
+                title: `${p.capital.toUpperCase()}`,
+                line1: `Province: ${p.id}${p.note ? ` (${p.note})` : ''}`,
+                line2: p.region,
+              });
+            }
+          })
+          .on('mousemove', (event: MouseEvent) => {
+            setTooltip((prev) =>
+              prev.visible ? { ...prev, x: event.clientX, y: event.clientY } : prev,
+            );
+          })
+          .on('mouseleave', (_event, p) => {
+            gMap
+              .selectAll(`path.province[data-province="${CSS.escape(p.id)}"]`)
+              .classed('is-hovered', false);
+            gDots
+              .selectAll(`g.capital-dot-group[data-province="${CSS.escape(p.id)}"]`)
+              .classed('is-hovered', false);
+            setTooltip((prev) => ({ ...prev, visible: false }));
+          })
+          .on('click', (event: MouseEvent, p) => {
+            if (event.defaultPrevented) return;
+            event.stopPropagation();
+            latestRef.current.onDotClick(p.id, event.clientX, event.clientY);
+          });
+
+        const dotScalers = dotGroups
+          .append('g')
+          .attr('class', 'capital-dot-scaler');
+
+        // Generous invisible click target
+        dotScalers
+          .append('rect')
+          .attr('x', -9)
+          .attr('y', -9)
+          .attr('width', 18)
+          .attr('height', 18)
+          .attr('fill', 'transparent');
+
+        // Dark pixel border
+        dotScalers
+          .append('rect')
+          .attr('x', -4)
+          .attr('y', -4)
+          .attr('width', 8)
+          .attr('height', 8)
+          .attr('fill', '#0f0e17');
+
+        // Pixel inner square
+        dotScalers
+          .append('rect')
+          .attr('class', 'capital-dot-core')
+          .attr('x', -3)
+          .attr('y', -3)
+          .attr('width', 6)
+          .attr('height', 6);
+
+        // Top-left pixel highlight
+        dotScalers
+          .append('rect')
+          .attr('class', 'capital-dot-shine')
+          .attr('x', -2)
+          .attr('y', -2)
+          .attr('width', 2)
+          .attr('height', 2);
 
         const zoomBehavior = d3
           .zoom<SVGSVGElement, unknown>()
           .scaleExtent([1, 18])
           .on('zoom', (event) => {
             gRoot.attr('transform', event.transform.toString());
+            const invScale = 1 / Math.pow(event.transform.k, 0.72);
+            gDots
+              .selectAll<SVGGElement, ProvinceInfo>('g.capital-dot-scaler')
+              .attr('transform', `scale(${invScale})`);
+            gMarkers
+              .selectAll<SVGGElement, unknown>('g.reveal-reticle')
+              .attr('transform', `scale(${invScale})`);
           });
 
         zoomRef.current = zoomBehavior;
@@ -297,12 +398,13 @@ export const PhilippinePixelMap = React.forwardRef<
       return () => window.removeEventListener('resize', handleResize);
     }, [features]);
 
-    // Sync province classes (answered statuses, inactive scope, and blinking reveal flag)
+    // Sync province and capital dot classes (answered statuses, inactive scope, and reveal reticle)
     useEffect(() => {
       const gMap = gMapRef.current;
+      const gDots = gDotsRef.current;
       const gMarkers = gMarkerRef.current;
-      const pathGen = pathGenRef.current;
-      if (!gMap || !gMarkers || !pathGen) return;
+      const projection = projectionRef.current;
+      if (!gMap || !gDots || !gMarkers || !projection) return;
 
       gMap
         .selectAll<SVGPathElement, MapFeature>('path.province')
@@ -313,49 +415,54 @@ export const PhilippinePixelMap = React.forwardRef<
         .classed('is-revealed', (d) => Boolean(d._provinceId && d._provinceId === revealedProvinceId))
         .classed('is-inactive', (d) => Boolean(d._provinceId && mode === 'quiz' && !activeProvinceIds.has(d._provinceId)));
 
+      gDots
+        .selectAll<SVGGElement, ProvinceInfo>('g.capital-dot-group')
+        .classed('status-try1', (p) => results.get(p.id)?.status === 'try1')
+        .classed('status-try2', (p) => results.get(p.id)?.status === 'try2')
+        .classed('status-try3', (p) => results.get(p.id)?.status === 'try3')
+        .classed('status-missed', (p) => results.get(p.id)?.status === 'missed')
+        .classed('is-revealed', (p) => p.id === revealedProvinceId)
+        .classed('is-inactive', (p) => mode === 'quiz' && !activeProvinceIds.has(p.id));
+
       gMarkers.selectAll('*').remove();
       if (revealedProvinceId) {
-        const feats = provinceFeatures.get(revealedProvinceId) || [];
-        if (feats.length) {
-          let best = feats[0];
-          let maxArea = 0;
-          for (const f of feats) {
-            const area = pathGen.area(f);
-            if (area > maxArea) {
-              maxArea = area;
-              best = f;
-            }
-          }
-          const [cx, cy] = pathGen.centroid(best);
-          if (!Number.isNaN(cx) && !Number.isNaN(cy)) {
-            const g = gMarkers
-              .append('g')
-              .attr('transform', `translate(${cx}, ${cy})`)
-              .style('pointer-events', 'none');
+        const prov = PROVINCE_BY_ID.get(revealedProvinceId);
+        const pt = prov ? projection([prov.lng, prov.lat]) : null;
+        if (pt) {
+          const curTransform = svgRef.current ? d3.zoomTransform(svgRef.current) : d3.zoomIdentity;
+          const invScale = 1 / Math.pow(curTransform.k, 0.72);
+          const wrap = gMarkers
+            .append('g')
+            .attr('transform', `translate(${pt[0]}, ${pt[1]})`)
+            .style('pointer-events', 'none');
 
-            g.append('rect')
-              .attr('x', -11)
-              .attr('y', -11)
-              .attr('width', 22)
-              .attr('height', 22)
-              .attr('fill', 'none')
-              .attr('stroke', '#ffffff')
-              .attr('stroke-width', 2)
-              .attr('vector-effect', 'non-scaling-stroke');
+          const reticle = wrap
+            .append('g')
+            .attr('class', 'reveal-reticle')
+            .attr('transform', `scale(${invScale})`);
 
-            g.append('rect')
-              .attr('x', -3)
-              .attr('y', -3)
-              .attr('width', 6)
-              .attr('height', 6)
-              .attr('fill', '#ffcd75')
-              .attr('stroke', '#0f0e17')
-              .attr('stroke-width', 1.5)
-              .attr('vector-effect', 'non-scaling-stroke');
-          }
+          reticle
+            .append('rect')
+            .attr('x', -11)
+            .attr('y', -11)
+            .attr('width', 22)
+            .attr('height', 22)
+            .attr('fill', 'none')
+            .attr('stroke', '#ffffff')
+            .attr('stroke-width', 2);
+
+          reticle
+            .append('rect')
+            .attr('x', -13)
+            .attr('y', -13)
+            .attr('width', 26)
+            .attr('height', 26)
+            .attr('fill', 'none')
+            .attr('stroke', '#0f0e17')
+            .attr('stroke-width', 1.5);
         }
       }
-    }, [features, provinceFeatures, mode, activeProvinceIds, results, revealedProvinceId]);
+    }, [features, mode, activeProvinceIds, results, revealedProvinceId]);
 
     return (
       <div
@@ -363,7 +470,7 @@ export const PhilippinePixelMap = React.forwardRef<
         id="map-container"
         className="relative flex-1 w-full h-full overflow-hidden cursor-crosshair active:cursor-grabbing"
       >
-        <svg ref={svgRef} id="ph-map" aria-label="Interactive pixel map of Philippine provinces" />
+        <svg ref={svgRef} id="ph-map" aria-label="Interactive pixel map of Philippine provincial capitals" />
 
         {/* Pixel Compass Rose */}
         <div className="absolute left-4 top-28 hidden lg:flex flex-col items-center gap-1 pointer-events-none opacity-80">

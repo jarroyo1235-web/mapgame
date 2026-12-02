@@ -251,6 +251,70 @@ svg#ph-map {
   }
 }
 
+/* Capital City Dots */
+.capital-dot-group {
+  cursor: pointer;
+}
+
+.capital-dot-group.is-inactive {
+  opacity: 0.2;
+  pointer-events: none;
+}
+
+.capital-dot-core {
+  fill: var(--px-white);
+  transition: fill 0.1s ease;
+}
+
+.capital-dot-shine {
+  fill: var(--px-cyan-hi);
+  pointer-events: none;
+}
+
+.capital-dot-group:hover .capital-dot-core,
+.capital-dot-group.is-hovered .capital-dot-core {
+  fill: var(--px-gold);
+}
+
+.capital-dot-group:hover .capital-dot-shine,
+.capital-dot-group.is-hovered .capital-dot-shine {
+  fill: var(--px-white);
+}
+
+.capital-dot-group.status-try1 .capital-dot-core {
+  fill: var(--px-green-hi);
+}
+.capital-dot-group.status-try1 .capital-dot-shine {
+  fill: var(--px-white);
+}
+
+.capital-dot-group.status-try2 .capital-dot-core {
+  fill: #fff3b0;
+}
+.capital-dot-group.status-try2 .capital-dot-shine {
+  fill: var(--px-white);
+}
+
+.capital-dot-group.status-try3 .capital-dot-core {
+  fill: #ffd8a8;
+}
+.capital-dot-group.status-try3 .capital-dot-shine {
+  fill: var(--px-white);
+}
+
+.capital-dot-group.status-missed .capital-dot-core {
+  fill: var(--px-red-hi);
+}
+
+.capital-dot-group.flash-wrong .capital-dot-core {
+  fill: var(--px-red-hi) !important;
+}
+
+.capital-dot-group.is-revealed .capital-dot-core {
+  fill: var(--px-gold);
+  animation: pxBlink 0.35s steps(2) infinite;
+}
+
 .px-shake {
   animation: pxShake 0.28s steps(2);
   border-color: var(--px-red-hi) !important;

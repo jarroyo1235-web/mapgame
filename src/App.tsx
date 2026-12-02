@@ -116,18 +116,6 @@ export default function App() {
   const autoAdvanceRef = useRef<number | null>(null);
   const popupIdRef = useRef(0);
 
-  const provinceFeatures = useMemo(() => {
-    const map = new Map<string, MapFeature[]>();
-    for (const feat of features) {
-      if (feat._provinceId) {
-        const list = map.get(feat._provinceId) ?? [];
-        list.push(feat);
-        map.set(feat._provinceId, list);
-      }
-    }
-    return map;
-  }, [features]);
-
   const activeProvinceIds = useMemo(
     () => new Set(queue.map((p) => p.id)),
     [queue],
@@ -327,19 +315,14 @@ export default function App() {
     [proceedNext, showToastMsg, soundEnabled],
   );
 
-  const handleFeatureClick = useCallback(
-    (provinceId: string | null, rawName: string, clientX: number, clientY: number) => {
-      if (!provinceId) {
-        showToastMsg(`${rawName} is not a province.`, 'info');
-        return;
-      }
-
+  const handleDotClick = useCallback(
+    (provinceId: string, clientX: number, clientY: number) => {
       const clickedProv = PROVINCE_BY_ID.get(provinceId);
       if (!clickedProv) return;
 
       if (mode === 'study') {
         showToastMsg(
-          `${clickedProv.id} — Capital: ${clickedProv.capital} (${clickedProv.region})`,
+          `${clickedProv.capital} — Province: ${clickedProv.id} (${clickedProv.region})`,
           'info',
         );
         return;
@@ -357,7 +340,7 @@ export default function App() {
 
       if (results.has(provinceId)) {
         showToastMsg(
-          `Already answered: ${clickedProv.id} (${clickedProv.capital})`,
+          `Already found: ${clickedProv.capital} (${clickedProv.id})`,
           'info',
         );
         return;
@@ -421,7 +404,10 @@ export default function App() {
         if (nextWrong >= MAX_TRIES) {
           revealAnswerAndPause(target);
         } else {
-          showToastMsg(`Nope! That was ${clickedProv.id}.`, 'bad');
+          showToastMsg(
+            `Nope! That dot is ${clickedProv.capital} (${clickedProv.id}).`,
+            'bad',
+          );
         }
       }
     },
@@ -442,6 +428,35 @@ export default function App() {
       streak,
       wrongCount,
     ],
+  );
+
+  const handleLandClick = useCallback(
+    (provinceId: string | null, rawName: string) => {
+      if (!provinceId) {
+        showToastMsg(`${rawName} is not a province.`, 'info');
+        return;
+      }
+      const clickedProv = PROVINCE_BY_ID.get(provinceId);
+      if (!clickedProv) return;
+
+      if (mode === 'study') {
+        showToastMsg(
+          `${clickedProv.id} — Capital: ${clickedProv.capital} (${clickedProv.region})`,
+          'info',
+        );
+        return;
+      }
+
+      if (awaitingNext) {
+        proceedNext();
+        return;
+      }
+
+      if (!roundEnded) {
+        showToastMsg('Click one of the city dots on the map!', 'info');
+      }
+    },
+    [awaitingNext, mode, proceedNext, roundEnded, showToastMsg],
   );
 
   // Keyboard shortcuts
@@ -647,10 +662,10 @@ export default function App() {
                 ATLAS EXPLORE MODE
               </div>
               <div className="font-pixel-display text-[16px] sm:text-[18px] text-[#f4f4f4] leading-snug">
-                CLICK ANY PROVINCE
+                CLICK ANY CITY DOT
               </div>
               <div className="text-[19px] text-[#ffcd75] mt-1">
-                Hover or click any province to inspect its capital and region
+                Hover or click any city dot or province to inspect its capital
               </div>
             </>
           ) : roundEnded || !currentTarget ? (
@@ -693,10 +708,10 @@ export default function App() {
                 }`}
               >
                 {awaitingNext
-                  ? `Answer: ${currentTarget.id} (+0 pts)`
+                  ? `Answer: ${currentTarget.capital} in ${currentTarget.id} (+0 pts)`
                   : hintUsed
                     ? `Region clue: ${currentTarget.region}`
-                    : 'Click the province for this capital'}
+                    : 'Click the dot on the map where this capital is located'}
               </div>
 
               <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
@@ -738,12 +753,12 @@ export default function App() {
       <PhilippinePixelMap
         ref={mapRef}
         features={features}
-        provinceFeatures={provinceFeatures}
         mode={mode}
         activeProvinceIds={activeProvinceIds}
         results={results}
         revealedProvinceId={revealedProvinceId}
-        onFeatureClick={handleFeatureClick}
+        onDotClick={handleDotClick}
+        onLandClick={handleLandClick}
       />
 
       {/* Legend */}
