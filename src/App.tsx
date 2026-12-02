@@ -90,17 +90,34 @@ function buildLocalFeatures(): MapFeature[] {
   return flat;
 }
 
+function getQuestionTargetKind(askKind: AskKind): 'province' | 'dot' {
+  return askKind === 'find-province' || askKind === 'capital-to-province'
+    ? 'province'
+    : 'dot';
+}
+
+function makeQuestionResultKey(provinceId: string, kind: 'province' | 'dot'): string {
+  return `${kind}__${provinceId}`;
+}
+
 function buildQuestions(
   pool: ProvinceInfo[],
   variation: Exclude<GameVariation, 'study'>,
 ): QuizQuestion[] {
+  if (variation === 'mixed-map') {
+    const both: QuizQuestion[] = [];
+    for (const province of pool) {
+      both.push({ province, askKind: 'find-province' });
+      both.push({ province, askKind: 'find-capital-dot' });
+    }
+    return shuffle(both);
+  }
+
   const shuffled = shuffle(pool);
   return shuffled.map((province, index) => {
     let askKind: AskKind = 'find-capital-dot';
     if (variation === 'provinces') {
       askKind = 'find-province';
-    } else if (variation === 'mixed-map') {
-      askKind = index % 2 === 0 ? 'find-province' : 'find-capital-dot';
     } else if (variation === 'pairs') {
       askKind = index % 2 === 0 ? 'capital-to-province' : 'province-to-capital';
     }
@@ -130,7 +147,10 @@ export default function App() {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [wrongCount, setWrongCount] = useState(0);
   const [awaitingNext, setAwaitingNext] = useState(false);
-  const [revealedProvinceId, setRevealedProvinceId] = useState<string | null>(null);
+  const [revealedTarget, setRevealedTarget] = useState<{
+    provinceId: string;
+    kind: 'province' | 'dot';
+  } | null>(null);
   const [hintUsed, setHintUsed] = useState(false);
   const [hintsUsedCount, setHintsUsedCount] = useState(0);
   const [typedGuess, setTypedGuess] = useState('');
@@ -139,9 +159,9 @@ export default function App() {
   const [firstTryCount, setFirstTryCount] = useState(0);
   const [streak, setStreak] = useState(0);
   const [bestStreak, setBestStreak] = useState(0);
-  const [results, setResults] = useState<Map<string, { status: ResultStatus; points: number }>>(
-    () => new Map(),
-  );
+  const [questionResults, setQuestionResults] = useState<
+    Map<string, { question: QuizQuestion; status: ResultStatus; points: number }>
+  >(() => new Map());
   const [roundEnded, setRoundEnded] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
   const [newRecordFlags, setNewRecordFlags] = useState({ score: false, time: false });
@@ -158,6 +178,25 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const autoAdvanceRef = useRef<number | null>(null);
   const popupIdRef = useRef(0);
+
+  const { provinceResults, dotResults } = useMemo(() => {
+    const provMap = new Map<string, { status: ResultStatus; points: number }>();
+    const dotMap = new Map<string, { status: ResultStatus; points: number }>();
+    for (const { question, status, points } of questionResults.values()) {
+      const kind = getQuestionTargetKind(question.askKind);
+      if (variation === 'mixed-map') {
+        if (kind === 'province') {
+          provMap.set(question.province.id, { status, points });
+        } else {
+          dotMap.set(question.province.id, { status, points });
+        }
+      } else {
+        provMap.set(question.province.id, { status, points });
+        dotMap.set(question.province.id, { status, points });
+      }
+    }
+    return { provinceResults: provMap, dotResults: dotMap };
+  }, [questionResults, variation]);
 
   const activeProvinceIds = useMemo(() => {
     if (variation === 'study') {
@@ -203,6 +242,7 @@ export default function App() {
       nextVariation: GameVariation = variation,
       nextInput: InputMethod = inputMethod,
       customPool: ProvinceInfo[] | null = null,
+      customQuestions: QuizQuestion[] | null = null,
     ) => {
       if (autoAdvanceRef.current) {
         window.clearTimeout(autoAdvanceRef.current);
@@ -211,14 +251,18 @@ export default function App() {
 
       const pool = customPool ? [...customPool] : getScopedProvinces(nextScope);
       const nextQueue =
-        nextVariation === 'study' ? [] : buildQuestions(pool, nextVariation);
+        nextVariation === 'study'
+          ? []
+          : customQuestions
+            ? shuffle(customQuestions)
+            : buildQuestions(pool, nextVariation);
 
-      setIsCustomRetry(Boolean(customPool));
+      setIsCustomRetry(Boolean(customPool || customQuestions));
       setQueue(nextQueue);
       setCurrentIndex(0);
       setWrongCount(0);
       setAwaitingNext(false);
-      setRevealedProvinceId(null);
+      setRevealedTarget(null);
       setHintUsed(false);
       setHintsUsedCount(0);
       setTypedGuess('');
@@ -227,7 +271,7 @@ export default function App() {
       setFirstTryCount(0);
       setStreak(0);
       setBestStreak(0);
-      setResults(new Map());
+      setQuestionResults(new Map());
       setRoundEnded(false);
       setShowSummary(false);
       setNewRecordFlags({ score: false, time: false });
@@ -244,6 +288,7 @@ export default function App() {
 
       const camTarget: 'all' | IslandGroup =
         !customPool &&
+        !customQuestions &&
         (nextScope === 'luzon' || nextScope === 'visayas' || nextScope === 'mindanao')
           ? nextScope
           : 'all';
@@ -359,7 +404,7 @@ export default function App() {
         autoAdvanceRef.current = null;
       }
 
-      setRevealedProvinceId(null);
+      setRevealedTarget(null);
       setAwaitingNext(false);
       setWrongCount(0);
       setHintUsed(false);
@@ -379,31 +424,41 @@ export default function App() {
   const revealAnswerAndPause = useCallback(
     (question: QuizQuestion) => {
       const target = question.province;
+      const targetKind = getQuestionTargetKind(question.askKind);
       setAwaitingNext(true);
-      setRevealedProvinceId(target.id);
+      setRevealedTarget({ provinceId: target.id, kind: targetKind });
       setStreak(0);
-      setResults((prev) => {
+      setQuestionResults((prev) => {
         const next = new Map(prev);
-        next.set(target.id, { status: 'missed', points: 0 });
+        next.set(makeQuestionResultKey(target.id, targetKind), {
+          question,
+          status: 'missed',
+          points: 0,
+        });
         return next;
       });
       play8BitSfx('fail', soundEnabled);
-      showToastMsg(
-        `0 pts — ${target.capital} is the capital of ${target.id}.`,
-        'bad',
-      );
+
+      const revealMsg =
+        variation === 'mixed-map'
+          ? targetKind === 'province'
+            ? `0 pts — That province is ${target.id}.`
+            : `0 pts — That dot is ${target.capital}.`
+          : `0 pts — ${target.capital} is the capital of ${target.id}.`;
+      showToastMsg(revealMsg, 'bad');
 
       if (autoAdvanceRef.current) window.clearTimeout(autoAdvanceRef.current);
       autoAdvanceRef.current = window.setTimeout(() => {
         proceedNext();
       }, 2600);
     },
-    [proceedNext, showToastMsg, soundEnabled],
+    [proceedNext, showToastMsg, soundEnabled, variation],
   );
 
   const recordCorrectAnswer = useCallback(
     (question: QuizQuestion, popupX: number, popupY: number) => {
       const target = question.province;
+      const targetKind = getQuestionTargetKind(question.askKind);
       const tryIndex = wrongCount;
       const basePts = calculateQuestionPoints(tryIndex, hintUsed);
       const status: ResultStatus =
@@ -430,19 +485,25 @@ export default function App() {
         setFirstTryCount((c) => c + 1);
       }
 
+      const answerLabel =
+        variation === 'mixed-map'
+          ? targetKind === 'province'
+            ? target.id
+            : target.capital
+          : `${target.capital} · ${target.id}`;
       const hintSuffix = hintUsed ? ', hint -50%' : '';
       if (hitStreakBonus) {
         play8BitSfx('bonus', soundEnabled);
         spawnPopup(popupX, popupY, `+${basePts} (+${bonusPts} BONUS!)`, '#ffcd75');
         showToastMsg(
-          `${nextStreak} STREAK! +${bonusPts} bonus pts (${target.capital} · ${target.id}${hintSuffix})`,
+          `${nextStreak} STREAK! +${bonusPts} bonus pts (${answerLabel}${hintSuffix})`,
           'good',
         );
       } else if (tryIndex === 0) {
         play8BitSfx('try1', soundEnabled);
         spawnPopup(popupX, popupY, `+${basePts}!`, hintUsed ? '#ffcd75' : '#a7f070');
         showToastMsg(
-          `Nice! ${target.capital} · ${target.id} (+${basePts} pts${hintSuffix})`,
+          `Nice! ${answerLabel} (+${basePts} pts${hintSuffix})`,
           'good',
         );
       } else {
@@ -454,14 +515,18 @@ export default function App() {
           tryIndex === 1 ? '#ffcd75' : '#ef7d57',
         );
         showToastMsg(
-          `Found! ${target.capital} · ${target.id} (+${basePts} pts${hintSuffix})`,
+          `Found! ${answerLabel} (+${basePts} pts${hintSuffix})`,
           'warn',
         );
       }
 
-      setResults((prev) => {
+      setQuestionResults((prev) => {
         const next = new Map(prev);
-        next.set(target.id, { status, points: totalEarned });
+        next.set(makeQuestionResultKey(target.id, targetKind), {
+          question,
+          status,
+          points: totalEarned,
+        });
         return next;
       });
 
@@ -476,6 +541,7 @@ export default function App() {
       soundEnabled,
       spawnPopup,
       streak,
+      variation,
       wrongCount,
     ],
   );
@@ -572,7 +638,7 @@ export default function App() {
 
       if (currentClickTarget === 'province') {
         // Clicking the dot in a province-click question still counts cleanly for that province!
-        if (results.has(provinceId)) {
+        if (provinceResults.has(provinceId)) {
           showToastMsg(`Already answered: ${clickedProv.id}`, 'info');
           return;
         }
@@ -590,9 +656,11 @@ export default function App() {
         return;
       }
 
-      if (results.has(provinceId)) {
+      if (dotResults.has(provinceId)) {
         showToastMsg(
-          `Already found: ${clickedProv.capital} (${clickedProv.id})`,
+          variation === 'mixed-map'
+            ? `Already found: ${clickedProv.capital}`
+            : `Already found: ${clickedProv.capital} (${clickedProv.id})`,
           'info',
         );
         return;
@@ -605,7 +673,9 @@ export default function App() {
           currentQuestion,
           clientX,
           clientY,
-          `Nope! That dot is ${clickedProv.capital} (${clickedProv.id}).`,
+          variation === 'mixed-map'
+            ? `Nope! That dot is ${clickedProv.capital}.`
+            : `Nope! That dot is ${clickedProv.capital} (${clickedProv.id}).`,
           provinceId,
         );
       }
@@ -614,11 +684,12 @@ export default function App() {
       awaitingNext,
       currentClickTarget,
       currentQuestion,
+      dotResults,
       inputMethod,
       proceedNext,
+      provinceResults,
       recordCorrectAnswer,
       recordWrongGuess,
-      results,
       roundEnded,
       showToastMsg,
       variation,
@@ -663,9 +734,11 @@ export default function App() {
         return;
       }
 
-      if (results.has(provinceId)) {
+      if (provinceResults.has(provinceId)) {
         showToastMsg(
-          `Already answered: ${clickedProv.id} (${clickedProv.capital})`,
+          variation === 'mixed-map'
+            ? `Already found: ${clickedProv.id}`
+            : `Already answered: ${clickedProv.id} (${clickedProv.capital})`,
           'info',
         );
         return;
@@ -689,9 +762,9 @@ export default function App() {
       currentQuestion,
       inputMethod,
       proceedNext,
+      provinceResults,
       recordCorrectAnswer,
       recordWrongGuess,
-      results,
       roundEnded,
       showToastMsg,
       variation,
@@ -761,14 +834,6 @@ export default function App() {
 
       if (key === 'h' && variation !== 'study' && !roundEnded && !awaitingNext && !hintUsed) {
         activateHint();
-      } else if (
-        key === 's' &&
-        variation !== 'study' &&
-        !roundEnded &&
-        !awaitingNext &&
-        currentQuestion
-      ) {
-        revealAnswerAndPause(currentQuestion);
       } else if (key === 'r') {
         mapRef.current?.zoomToIsland('all');
       }
@@ -778,10 +843,8 @@ export default function App() {
   }, [
     activateHint,
     awaitingNext,
-    currentQuestion,
     hintUsed,
     proceedNext,
-    revealAnswerAndPause,
     roundEnded,
     showRecords,
     showSummary,
@@ -804,12 +867,19 @@ export default function App() {
   const reviewItems = useMemo(() => {
     return queue
       .map((q) => {
-        const res = results.get(q.province.id);
+        const kind = getQuestionTargetKind(q.askKind);
+        const res = questionResults.get(makeQuestionResultKey(q.province.id, kind));
         if (!res || res.status === 'try1') return null;
-        return { province: q.province, status: res.status, points: res.points };
+        return {
+          question: q,
+          province: q.province,
+          kind: variation === 'mixed-map' ? kind : undefined,
+          status: res.status,
+          points: res.points,
+        };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
-  }, [queue, results]);
+  }, [questionResults, queue, variation]);
 
   // Prompt label & main text per variation/input
   const promptContent = useMemo(() => {
@@ -852,7 +922,10 @@ export default function App() {
 
       return {
         badge: 'TYPE HIGHLIGHTED CAPITAL',
-        headline: `IN ${province.id.toUpperCase()}`,
+        headline:
+          variation === 'mixed-map'
+            ? 'MARKED CAPITAL DOT'
+            : `IN ${province.id.toUpperCase()}`,
         hint: `Region: ${province.region} · Starts with "${province.capital[0]}"`,
         sub: 'Name the capital city marked on the map',
         placeholder: 'Type capital city...',
@@ -901,16 +974,19 @@ export default function App() {
       hint: `Region clue: ${province.region}`,
       sub: 'Click the dot on the map where this capital is located',
       placeholder: '',
-      answerText: `Answer: ${province.capital} in ${province.id} (+0 pts)`,
+      answerText:
+        variation === 'mixed-map'
+          ? `Answer: ${province.capital} (+0 pts)`
+          : `Answer: ${province.capital} in ${province.id} (+0 pts)`,
     };
   }, [currentQuestion, inputMethod, variation]);
 
   return (
     <div className="relative w-screen h-screen flex flex-col overflow-hidden bg-[#1b3b6f]">
-      {/* Top HUD */}
-      <header className="absolute top-3 left-3 right-3 z-20 flex flex-wrap items-start justify-between gap-2.5 pointer-events-none">
-        {/* Left Control Dock */}
-        <div className="px-box px-3 py-2 flex flex-wrap items-center gap-2.5 pointer-events-auto">
+      {/* Top-Left HUD Column */}
+      <header className="absolute top-3 left-3 right-3 z-20 flex flex-col items-start gap-2 pointer-events-none">
+        {/* Top Control Dock */}
+        <div className="px-box px-3 py-2 flex flex-wrap items-center gap-2.5 pointer-events-auto max-w-full">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 bg-[#ffcd75] border-2 border-[#f4f4f4] flex items-center justify-center shadow-[inset_-2px_-2px_0_#c97e28,2px_2px_0_#0f0e17]">
               <PixelSunMark />
@@ -1017,228 +1093,229 @@ export default function App() {
           </div>
         </div>
 
-        {/* Right Scoreboard HUD */}
-        <div className="px-box px-3.5 py-2 pointer-events-auto flex flex-col">
-          <div className="flex items-center gap-4 sm:gap-5">
-            <div className="flex flex-col items-center">
-              <span className="font-pixel-display text-[8px] text-[#94a3b8] mb-1">
-                SCORE
-              </span>
-              <span className="font-pixel-display text-[13px] text-[#ffcd75] tabular-nums">
-                {variation === 'study' ? '---' : score}
-              </span>
-            </div>
-
-            <div className="flex flex-col items-center">
-              <span className="font-pixel-display text-[8px] text-[#94a3b8] mb-1">
-                STAGE
-              </span>
-              <span className="font-pixel-display text-[13px] text-[#f4f4f4] tabular-nums">
-                {variation === 'study'
-                  ? `${PROVINCES.length}`
-                  : `${results.size}/${queue.length}`}
-              </span>
-            </div>
-
-            <div className="flex flex-col items-center">
-              <span className="font-pixel-display text-[8px] text-[#94a3b8] mb-1">
-                STREAK (+{nextMilestoneBonus})
-              </span>
-              <div className="flex items-center gap-1.5">
-                <span className="font-pixel-display text-[13px] text-[#a7f070] tabular-nums">
-                  {variation === 'study' ? '-' : streak}
+        {/* Left HUD Column: Scoreboard + Compact Target Prompt Dock */}
+        <div className="flex flex-col items-stretch gap-2 pointer-events-none w-fit max-w-full max-md:w-full">
+          {/* Scoreboard */}
+          <div className="px-box px-3.5 py-2 pointer-events-auto flex flex-col">
+            <div className="flex items-center justify-between gap-4 sm:gap-5">
+              <div className="flex flex-col items-center">
+                <span className="font-pixel-display text-[8px] text-[#94a3b8] mb-1">
+                  SCORE
                 </span>
-                {variation !== 'study' && (
-                  <div
-                    className="flex items-center gap-0.5"
-                    title={`${streakProgressInCycle}/${STREAK_STEP} toward +${nextMilestoneBonus} streak bonus`}
+                <span className="font-pixel-display text-[13px] text-[#ffcd75] tabular-nums">
+                  {variation === 'study' ? '---' : score}
+                </span>
+              </div>
+
+              <div className="flex flex-col items-center">
+                <span className="font-pixel-display text-[8px] text-[#94a3b8] mb-1">
+                  STAGE
+                </span>
+                <span className="font-pixel-display text-[13px] text-[#f4f4f4] tabular-nums">
+                  {variation === 'study'
+                    ? `${PROVINCES.length}`
+                    : `${questionResults.size}/${queue.length}`}
+                </span>
+              </div>
+
+              <div className="flex flex-col items-center">
+                <span className="font-pixel-display text-[8px] text-[#94a3b8] mb-1">
+                  STREAK (+{nextMilestoneBonus})
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-pixel-display text-[13px] text-[#a7f070] tabular-nums">
+                    {variation === 'study' ? '-' : streak}
+                  </span>
+                  {variation !== 'study' && (
+                    <div
+                      className="flex items-center gap-0.5"
+                      title={`${streakProgressInCycle}/${STREAK_STEP} toward +${nextMilestoneBonus} streak bonus`}
+                    >
+                      {Array.from({ length: STREAK_STEP }).map((_, idx) => (
+                        <span
+                          key={idx}
+                          className={`w-1.5 h-2.5 border border-[#0f0e17] ${
+                            idx < streakProgressInCycle
+                              ? 'bg-[#ffcd75]'
+                              : 'bg-[#333c57]'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-col items-center">
+                <span className="font-pixel-display text-[8px] text-[#94a3b8] mb-1">
+                  TIME
+                </span>
+                <TimerDisplay
+                  isRunning={timerRunning}
+                  startTimeMs={timerStartMs}
+                  finalMs={finalElapsedMs}
+                  inactive={variation === 'study'}
+                />
+              </div>
+            </div>
+
+            <div className="border-t-2 border-dashed border-[#5a6988] mt-1.5 pt-1 text-center text-[15px] text-[#ffcd75] tabular-nums">
+              {isCustomRetry
+                ? 'Practice Run (Unranked)'
+                : currentScopeRecord
+                  ? `Best: ${currentScopeRecord.bestScore} pts · Fastest: ${
+                      currentScopeRecord.bestTimeMs !== null
+                        ? formatMs(currentScopeRecord.bestTimeMs)
+                        : '--:--.-'
+                    }`
+                  : `${SCOPE_LABELS[scope]} · No Record Yet`}
+            </div>
+          </div>
+
+          {/* Target Prompt Dock (matched to scoreboard width directly underneath) */}
+          <div
+            ref={promptBoxRef}
+            className={`px-box w-0 min-w-full px-3.5 py-2 text-center pointer-events-auto ${
+              shakePrompt ? 'px-shake' : ''
+            }`}
+          >
+            {variation === 'study' ? (
+              <>
+                <div className="font-pixel-display text-[8px] text-[#73eff7] mb-1">
+                  ATLAS EXPLORE MODE
+                </div>
+                <div className="font-pixel-display text-[13px] sm:text-[14px] text-[#f4f4f4] leading-snug">
+                  CLICK ANY PROVINCE OR DOT
+                </div>
+                <div className="text-[17px] leading-tight text-[#ffcd75] mt-0.5">
+                  Hover or click to inspect capitals &amp; regions
+                </div>
+              </>
+            ) : roundEnded || !currentQuestion || !promptContent ? (
+              <>
+                <div className="font-pixel-display text-[8px] text-[#a7f070] mb-1">
+                  QUEST CLEARED
+                </div>
+                <div className="font-pixel-display text-[16px] text-[#ffcd75] tabular-nums">
+                  {score} PTS
+                </div>
+                <div className="text-[17px] leading-tight text-[#c0cbdc] mt-0.5 tabular-nums">
+                  Time: {formatMs(finalElapsedMs)} · 1st-try: {firstTryCount}/{queue.length}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span
+                    className={`font-pixel-display text-[8px] tabular-nums text-left leading-tight ${
+                      hintUsed ? 'text-[#ffcd75]' : 'text-[#73eff7]'
+                    }`}
                   >
-                    {Array.from({ length: STREAK_STEP }).map((_, idx) => (
-                      <span
-                        key={idx}
-                        className={`w-1.5 h-2.5 border border-[#0f0e17] ${
-                          idx < streakProgressInCycle
-                            ? 'bg-[#ffcd75]'
-                            : 'bg-[#333c57]'
+                    {awaitingNext
+                      ? 'OUT OF TRIES · +0 PTS'
+                      : `${promptContent.badge} · +${currentWorth} PTS${
+                          hintUsed ? ' (HINT -50%)' : ''
                         }`}
-                      />
+                  </span>
+                  <span
+                    className="inline-flex items-center gap-1 shrink-0"
+                    aria-label={`${triesLeft} tries remaining`}
+                  >
+                    {Array.from({ length: MAX_TRIES }).map((_, idx) => (
+                      <PixelHeart key={idx} filled={idx < triesLeft} />
                     ))}
-                  </div>
-                )}
-              </div>
-            </div>
+                  </span>
+                </div>
 
-            <div className="flex flex-col items-center">
-              <span className="font-pixel-display text-[8px] text-[#94a3b8] mb-1">
-                TIME
-              </span>
-              <TimerDisplay
-                isRunning={timerRunning}
-                startTimeMs={timerStartMs}
-                finalMs={finalElapsedMs}
-                inactive={variation === 'study'}
-              />
-            </div>
-          </div>
+                <div className="font-pixel-display text-[14px] sm:text-[16px] leading-snug text-[#f4f4f4] drop-shadow-[2px_2px_0_#0f0e17] break-words">
+                  {promptContent.headline}
+                </div>
 
-          <div className="border-t-2 border-dashed border-[#5a6988] mt-1.5 pt-1 text-center text-[15px] text-[#ffcd75] tabular-nums">
-            {isCustomRetry
-              ? 'Practice Run (Unranked)'
-              : currentScopeRecord
-                ? `Best: ${currentScopeRecord.bestScore} pts · Fastest: ${
-                    currentScopeRecord.bestTimeMs !== null
-                      ? formatMs(currentScopeRecord.bestTimeMs)
-                      : '--:--.-'
-                  }`
-                : `${SCOPE_LABELS[scope]} · No Record Yet`}
-          </div>
-        </div>
-      </header>
-
-      {/* Target Prompt Dock */}
-      <div className="absolute top-[98px] max-md:top-auto max-md:bottom-[72px] left-1/2 -translate-x-1/2 z-19 w-[min(520px,calc(100%-24px))] pointer-events-none">
-        <div
-          ref={promptBoxRef}
-          className={`px-box px-4 py-3 text-center pointer-events-auto ${
-            shakePrompt ? 'px-shake' : ''
-          }`}
-        >
-          {variation === 'study' ? (
-            <>
-              <div className="font-pixel-display text-[9px] text-[#73eff7] mb-1.5">
-                ATLAS EXPLORE MODE
-              </div>
-              <div className="font-pixel-display text-[16px] sm:text-[18px] text-[#f4f4f4] leading-snug">
-                CLICK ANY PROVINCE OR DOT
-              </div>
-              <div className="text-[19px] text-[#ffcd75] mt-1">
-                Hover or click to inspect capitals and regions offline
-              </div>
-            </>
-          ) : roundEnded || !currentQuestion || !promptContent ? (
-            <>
-              <div className="font-pixel-display text-[9px] text-[#a7f070] mb-1.5">
-                QUEST CLEARED
-              </div>
-              <div className="font-pixel-display text-[18px] text-[#ffcd75] tabular-nums">
-                {score} PTS
-              </div>
-              <div className="text-[19px] text-[#c0cbdc] mt-1 tabular-nums">
-                Time: {formatMs(finalElapsedMs)} · 1st-try: {firstTryCount}/{queue.length}
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="flex items-center justify-between gap-2 mb-1.5">
-                <span
-                  className={`font-pixel-display text-[8px] sm:text-[9px] tabular-nums ${
-                    hintUsed ? 'text-[#ffcd75]' : 'text-[#73eff7]'
+                <div
+                  className={`text-[17px] leading-tight min-h-[20px] mt-0.5 ${
+                    awaitingNext ? 'text-[#ff4f69] font-bold' : 'text-[#ffcd75]'
                   }`}
                 >
                   {awaitingNext
-                    ? 'OUT OF TRIES · +0 PTS'
-                    : `${promptContent.badge} · +${currentWorth} PTS${
-                        hintUsed ? ' (HINT -50%)' : ''
-                      }`}
-                </span>
-                <span
-                  className="inline-flex items-center gap-1"
-                  aria-label={`${triesLeft} tries remaining`}
-                >
-                  {Array.from({ length: MAX_TRIES }).map((_, idx) => (
-                    <PixelHeart key={idx} filled={idx < triesLeft} />
-                  ))}
-                </span>
-              </div>
+                    ? promptContent.answerText
+                    : hintUsed
+                      ? promptContent.hint
+                      : promptContent.sub}
+                </div>
 
-              <div className="font-pixel-display text-[15px] sm:text-[20px] leading-snug text-[#f4f4f4] drop-shadow-[3px_3px_0_#0f0e17]">
-                {promptContent.headline}
-              </div>
-
-              <div
-                className={`text-[18px] min-h-[22px] mt-1 ${
-                  awaitingNext ? 'text-[#ff4f69] font-bold' : 'text-[#ffcd75]'
-                }`}
-              >
-                {awaitingNext
-                  ? promptContent.answerText
-                  : hintUsed
-                    ? promptContent.hint
-                    : promptContent.sub}
-              </div>
-
-              {inputMethod === 'type' && !awaitingNext && (
-                <form
-                  onSubmit={handleTypedSubmit}
-                  className="mt-2 flex items-center justify-center gap-2"
-                >
-                  <input
-                    ref={inputRef}
-                    type="text"
-                    value={typedGuess}
-                    onChange={(e) => setTypedGuess(e.target.value)}
-                    placeholder={promptContent.placeholder}
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="px-input flex-1 min-w-0 max-w-[290px]"
-                  />
-                  <button type="submit" className="px-btn px-btn-primary">
-                    Submit
-                  </button>
-                </form>
-              )}
-
-              <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-                {!awaitingNext ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={activateHint}
-                      disabled={hintUsed}
-                      className="px-btn"
-                      title={
-                        hintUsed
-                          ? 'Hint already active (-50% pts on this question)'
-                          : 'Show clue (-50% points on this question) (H)'
-                      }
-                    >
-                      {hintUsed ? 'Hint Used (-50%)' : 'Hint (-50% pts)'}
+                {inputMethod === 'type' && !awaitingNext && (
+                  <form
+                    onSubmit={handleTypedSubmit}
+                    className="mt-1.5 flex items-center justify-center gap-1.5"
+                  >
+                    <input
+                      ref={inputRef}
+                      type="text"
+                      value={typedGuess}
+                      onChange={(e) => setTypedGuess(e.target.value)}
+                      placeholder={promptContent.placeholder}
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="px-input !py-1.5 !px-2.5 !text-[11px] flex-1 min-w-0"
+                    />
+                    <button type="submit" className="px-btn px-btn-primary !py-1.5 !px-2.5">
+                      Submit
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => revealAnswerAndPause(currentQuestion)}
-                      className="px-btn"
-                      title="Reveal answer for 0 points (S)"
-                    >
-                      Give Up
-                    </button>
-                    {inputMethod === 'type' && variation !== 'pairs' && (
+                  </form>
+                )}
+
+                <div className="mt-1.5 flex flex-wrap items-center justify-center gap-1.5">
+                  {!awaitingNext ? (
+                    <>
                       <button
                         type="button"
-                        onClick={() =>
-                          mapRef.current?.focusProvince(currentQuestion.province.id)
+                        onClick={activateHint}
+                        disabled={hintUsed}
+                        className="px-btn !py-1 !px-2.5"
+                        title={
+                          hintUsed
+                            ? 'Hint already active (-50% pts on this question)'
+                            : 'Show clue (-50% points on this question) (H)'
                         }
-                        className="px-btn"
-                        title="Center map on highlighted target"
                       >
-                        Locate
+                        {hintUsed ? 'Hint Used (-50%)' : 'Hint (-50% pts)'}
                       </button>
-                    )}
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => proceedNext()}
-                    className="px-btn px-btn-warn"
-                  >
-                    Next (Space)
-                  </button>
-                )}
-              </div>
-            </>
-          )}
+                      <button
+                        type="button"
+                        onClick={() => revealAnswerAndPause(currentQuestion)}
+                        className="px-btn !py-1 !px-2.5"
+                        title="Reveal answer for 0 points"
+                      >
+                        Give Up
+                      </button>
+                      {inputMethod === 'type' && variation !== 'pairs' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            mapRef.current?.focusProvince(currentQuestion.province.id)
+                          }
+                          className="px-btn !py-1 !px-2.5"
+                          title="Center map on highlighted target"
+                        >
+                          Locate
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => proceedNext()}
+                      className="px-btn px-btn-warn !py-1 !px-2.5"
+                    >
+                      Next (Space)
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
         </div>
-      </div>
+      </header>
 
       {/* Interactive Pixel SVG Map */}
       <PhilippinePixelMap
@@ -1248,8 +1325,9 @@ export default function App() {
         showDots={showDotsOnMap}
         clickTarget={currentClickTarget}
         activeProvinceIds={activeProvinceIds}
-        results={results}
-        revealedProvinceId={revealedProvinceId}
+        provinceResults={provinceResults}
+        dotResults={dotResults}
+        revealedTarget={revealedTarget}
         targetPromptHighlight={targetPromptHighlight}
         onDotClick={handleDotClick}
         onLandClick={handleLandClick}
@@ -1305,46 +1383,8 @@ export default function App() {
         ))}
       </div>
 
-      {/* Camera & Zoom Controls */}
+      {/* Zoom Controls */}
       <div className="absolute right-3 bottom-4 z-20 flex flex-col gap-2">
-        <div className="px-box p-1.5 flex flex-col gap-1.5">
-          <span className="font-pixel-display text-[7px] text-[#94a3b8] text-center">
-            VIEW
-          </span>
-          <button
-            type="button"
-            onClick={() => mapRef.current?.zoomToIsland('all')}
-            className="px-btn !px-2.5 !py-1.5"
-            title="Zoom camera to All Philippines (keeps active round)"
-          >
-            PH
-          </button>
-          <button
-            type="button"
-            onClick={() => mapRef.current?.zoomToIsland('luzon')}
-            className="px-btn !px-2.5 !py-1.5"
-            title="Zoom camera to Luzon (keeps active round)"
-          >
-            LUZ
-          </button>
-          <button
-            type="button"
-            onClick={() => mapRef.current?.zoomToIsland('visayas')}
-            className="px-btn !px-2.5 !py-1.5"
-            title="Zoom camera to Visayas (keeps active round)"
-          >
-            VIS
-          </button>
-          <button
-            type="button"
-            onClick={() => mapRef.current?.zoomToIsland('mindanao')}
-            className="px-btn !px-2.5 !py-1.5"
-            title="Zoom camera to Mindanao (keeps active round)"
-          >
-            MIN
-          </button>
-        </div>
-
         <div className="px-box p-1.5 flex flex-col gap-1.5">
           <button
             type="button"
@@ -1392,7 +1432,7 @@ export default function App() {
       {/* Toast Feedback */}
       {toast && (
         <div
-          className={`px-box fixed md:bottom-[76px] max-md:top-24 left-1/2 -translate-x-1/2 z-30 px-3.5 py-2 font-pixel-display text-[10px] leading-relaxed max-w-[calc(100vw-32px)] text-center ${
+          className={`px-box fixed bottom-[76px] left-1/2 -translate-x-1/2 z-30 px-3.5 py-2 font-pixel-display text-[10px] leading-relaxed max-w-[calc(100vw-32px)] text-center ${
             toast.variant === 'good'
               ? '!border-[#a7f070] text-[#a7f070]'
               : toast.variant === 'warn'
@@ -1420,9 +1460,11 @@ export default function App() {
           isNewTimeRecord={newRecordFlags.time}
           reviewItems={reviewItems}
           onRetryMissed={() => {
-            const missed = reviewItems.map((item) => item.province);
+            const missedQuestions = reviewItems.map((item) => item.question);
             setShowSummary(false);
-            if (missed.length > 0) startRound(scope, variation, inputMethod, missed);
+            if (missedQuestions.length > 0) {
+              startRound(scope, variation, inputMethod, null, missedQuestions);
+            }
           }}
           onViewMap={() => setShowSummary(false)}
           onPlayAgain={() => {

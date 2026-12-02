@@ -24,6 +24,7 @@ interface SummaryModalProps {
   isNewTimeRecord: boolean;
   reviewItems: Array<{
     province: ProvinceInfo;
+    kind?: 'province' | 'dot';
     status: ResultStatus;
     points: number;
   }>;
@@ -108,26 +109,40 @@ export const SummaryModal: React.FC<SummaryModalProps> = ({
         {reviewItems.length > 0 && (
           <div className="mt-3">
             <p className="text-[19px] text-[#ffcd75] mb-1">
-              Provinces to Review ({reviewItems.length}):
+              Items to Review ({reviewItems.length}):
             </p>
             <div className="max-h-[180px] overflow-y-auto border-2 border-[#5a6988] bg-[#0f1220]">
-              {reviewItems.map(({ province, status, points }) => {
+              {reviewItems.map(({ province, kind, status, points }) => {
                 const colorClass =
                   status === 'try2'
                     ? 'text-[#ffcd75]'
                     : status === 'try3'
                       ? 'text-[#ef7d57]'
                       : 'text-[#ff4f69]';
+                const capName = province.promptCapital || province.capital;
                 return (
                   <div
-                    key={province.id}
+                    key={`${kind ?? 'both'}_${province.id}`}
                     className="flex items-center justify-between px-3 py-1.5 border-b border-dashed border-[#262b44] last:border-b-0 text-[18px]"
                   >
                     <span>
-                      <strong className="text-[#f4f4f4]">
-                        {province.promptCapital || province.capital}
-                      </strong>{' '}
-                      <span className="text-[#94a3b8]">-&gt;</span> {province.id}
+                      {kind === 'province' ? (
+                        <>
+                          <span className="text-[#73eff7] mr-1.5">[PROV]</span>
+                          <strong className="text-[#f4f4f4]">{province.id}</strong>
+                        </>
+                      ) : kind === 'dot' ? (
+                        <>
+                          <span className="text-[#ffcd75] mr-1.5">[CAP]</span>
+                          <strong className="text-[#f4f4f4]">{capName}</strong>{' '}
+                          <span className="text-[#94a3b8]">({province.id})</span>
+                        </>
+                      ) : (
+                        <>
+                          <strong className="text-[#f4f4f4]">{capName}</strong>{' '}
+                          <span className="text-[#94a3b8]">-&gt;</span> {province.id}
+                        </>
+                      )}
                     </span>
                     <span className={`${colorClass} tabular-nums shrink-0 ml-2`}>
                       +{points} pts

@@ -28,8 +28,9 @@ interface PhilippinePixelMapProps {
   showDots: boolean;
   clickTarget: 'dot' | 'province' | 'none';
   activeProvinceIds: Set<string>;
-  results: Map<string, { status: ResultStatus; points: number }>;
-  revealedProvinceId: string | null;
+  provinceResults: Map<string, { status: ResultStatus; points: number }>;
+  dotResults: Map<string, { status: ResultStatus; points: number }>;
+  revealedTarget: { provinceId: string; kind: 'province' | 'dot' } | null;
   targetPromptHighlight: { provinceId: string; kind: 'province' | 'dot' } | null;
   onDotClick: (provinceId: string, clientX: number, clientY: number) => void;
   onLandClick: (
@@ -58,8 +59,9 @@ export const PhilippinePixelMap = React.forwardRef<
       showDots,
       clickTarget,
       activeProvinceIds,
-      results,
-      revealedProvinceId,
+      provinceResults,
+      dotResults,
+      revealedTarget,
       targetPromptHighlight,
       onDotClick,
       onLandClick,
@@ -88,11 +90,19 @@ export const PhilippinePixelMap = React.forwardRef<
     const latestRef = useRef({
       mode,
       clickTarget,
-      results,
+      provinceResults,
+      dotResults,
       onDotClick,
       onLandClick,
     });
-    latestRef.current = { mode, clickTarget, results, onDotClick, onLandClick };
+    latestRef.current = {
+      mode,
+      clickTarget,
+      provinceResults,
+      dotResults,
+      onDotClick,
+      onLandClick,
+    };
 
     const positionTooltip = (clientX: number, clientY: number) => {
       const el = tooltipElRef.current;
@@ -295,13 +305,21 @@ export const PhilippinePixelMap = React.forwardRef<
             }
 
             const prov = PROVINCE_BY_ID.get(d._provinceId);
-            const { mode: curMode, results: curResults } = latestRef.current;
-            if (prov && (curMode === 'study' || curResults.has(d._provinceId))) {
+            const {
+              mode: curMode,
+              provinceResults: curProvResults,
+              dotResults: curDotResults,
+            } = latestRef.current;
+            if (prov && (curMode === 'study' || curProvResults.has(d._provinceId))) {
+              const canShowCapital =
+                curMode === 'study' || curDotResults.has(d._provinceId);
               setTooltip({
                 visible: true,
                 title: prov.id.toUpperCase(),
-                line1: `Capital: ${prov.capital}${prov.note ? ` (${prov.note})` : ''}`,
-                line2: prov.region,
+                line1: canShowCapital
+                  ? `Capital: ${prov.capital}${prov.note ? ` (${prov.note})` : ''}`
+                  : prov.region,
+                line2: canShowCapital ? prov.region : undefined,
               });
               requestAnimationFrame(() => positionTooltip(event.clientX, event.clientY));
             }
@@ -347,13 +365,21 @@ export const PhilippinePixelMap = React.forwardRef<
               .selectAll(`g.capital-dot-group[data-province="${CSS.escape(p.id)}"]`)
               .classed('is-hovered', true);
 
-            const { mode: curMode, results: curResults } = latestRef.current;
-            if (curMode === 'study' || curResults.has(p.id)) {
+            const {
+              mode: curMode,
+              provinceResults: curProvResults,
+              dotResults: curDotResults,
+            } = latestRef.current;
+            if (curMode === 'study' || curDotResults.has(p.id)) {
+              const canShowProvince =
+                curMode === 'study' || curProvResults.has(p.id);
               setTooltip({
                 visible: true,
                 title: p.capital.toUpperCase(),
-                line1: `Province: ${p.id}${p.note ? ` (${p.note})` : ''}`,
-                line2: p.region,
+                line1: canShowProvince
+                  ? `Province: ${p.id}${p.note ? ` (${p.note})` : ''}`
+                  : p.region,
+                line2: canShowProvince ? p.region : undefined,
               });
               requestAnimationFrame(() => positionTooltip(event.clientX, event.clientY));
             }
@@ -451,11 +477,19 @@ export const PhilippinePixelMap = React.forwardRef<
 
       gMap
         .selectAll<SVGPathElement, MapFeature>('path.province')
-        .classed('status-try1', (d) => Boolean(d._provinceId && results.get(d._provinceId)?.status === 'try1'))
-        .classed('status-try2', (d) => Boolean(d._provinceId && results.get(d._provinceId)?.status === 'try2'))
-        .classed('status-try3', (d) => Boolean(d._provinceId && results.get(d._provinceId)?.status === 'try3'))
-        .classed('status-missed', (d) => Boolean(d._provinceId && results.get(d._provinceId)?.status === 'missed'))
-        .classed('is-revealed', (d) => Boolean(d._provinceId && d._provinceId === revealedProvinceId))
+        .classed('status-try1', (d) => Boolean(d._provinceId && provinceResults.get(d._provinceId)?.status === 'try1'))
+        .classed('status-try2', (d) => Boolean(d._provinceId && provinceResults.get(d._provinceId)?.status === 'try2'))
+        .classed('status-try3', (d) => Boolean(d._provinceId && provinceResults.get(d._provinceId)?.status === 'try3'))
+        .classed('status-missed', (d) => Boolean(d._provinceId && provinceResults.get(d._provinceId)?.status === 'missed'))
+        .classed(
+          'is-revealed',
+          (d) =>
+            Boolean(
+              d._provinceId &&
+                revealedTarget?.kind === 'province' &&
+                revealedTarget.provinceId === d._provinceId,
+            ),
+        )
         .classed(
           'is-target-prompt',
           (d) =>
@@ -471,11 +505,16 @@ export const PhilippinePixelMap = React.forwardRef<
 
       gDots
         .selectAll<SVGGElement, ProvinceInfo>('g.capital-dot-group')
-        .classed('status-try1', (p) => results.get(p.id)?.status === 'try1')
-        .classed('status-try2', (p) => results.get(p.id)?.status === 'try2')
-        .classed('status-try3', (p) => results.get(p.id)?.status === 'try3')
-        .classed('status-missed', (p) => results.get(p.id)?.status === 'missed')
-        .classed('is-revealed', (p) => p.id === revealedProvinceId)
+        .classed('status-try1', (p) => dotResults.get(p.id)?.status === 'try1')
+        .classed('status-try2', (p) => dotResults.get(p.id)?.status === 'try2')
+        .classed('status-try3', (p) => dotResults.get(p.id)?.status === 'try3')
+        .classed('status-missed', (p) => dotResults.get(p.id)?.status === 'missed')
+        .classed(
+          'is-revealed',
+          (p) =>
+            revealedTarget?.kind === 'dot' &&
+            revealedTarget.provinceId === p.id,
+        )
         .classed(
           'is-target-prompt',
           (p) =>
@@ -487,7 +526,7 @@ export const PhilippinePixelMap = React.forwardRef<
       gMarkers.selectAll('*').remove();
 
       const reticleProvinceId =
-        revealedProvinceId ??
+        (revealedTarget?.kind === 'dot' ? revealedTarget.provinceId : null) ??
         (targetPromptHighlight?.kind === 'dot' ? targetPromptHighlight.provinceId : null);
 
       if (reticleProvinceId) {
@@ -508,7 +547,7 @@ export const PhilippinePixelMap = React.forwardRef<
             .attr('width', 22)
             .attr('height', 22)
             .attr('fill', 'none')
-            .attr('stroke', revealedProvinceId ? '#ffffff' : '#73eff7')
+            .attr('stroke', revealedTarget ? '#ffffff' : '#73eff7')
             .attr('stroke-width', 2);
 
           reticle
@@ -527,8 +566,9 @@ export const PhilippinePixelMap = React.forwardRef<
       mode,
       showDots,
       activeProvinceIds,
-      results,
-      revealedProvinceId,
+      provinceResults,
+      dotResults,
+      revealedTarget,
       targetPromptHighlight,
     ]);
 
@@ -545,7 +585,7 @@ export const PhilippinePixelMap = React.forwardRef<
         />
 
         {/* Pixel Compass Rose */}
-        <div className="absolute left-4 top-28 hidden lg:flex flex-col items-center gap-1 pointer-events-none opacity-80">
+        <div className="absolute right-5 top-20 hidden md:flex flex-col items-center gap-1 pointer-events-none opacity-80">
           <span className="font-pixel-display text-[9px] text-[#ffcd75]">N</span>
           <PixelCompass />
         </div>

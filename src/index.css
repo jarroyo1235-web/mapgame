@@ -345,24 +345,24 @@ svg#ph-map {
 }
 
 .capital-dot-group.status-try1 .capital-dot-core {
-  fill: var(--px-green-hi);
+  fill: var(--px-green);
 }
 .capital-dot-group.status-try1 .capital-dot-shine {
-  fill: var(--px-white);
+  fill: var(--px-green-hi);
 }
 
 .capital-dot-group.status-try2 .capital-dot-core {
-  fill: #fff3b0;
+  fill: var(--px-gold);
 }
 .capital-dot-group.status-try2 .capital-dot-shine {
-  fill: var(--px-white);
+  fill: #fff3b0;
 }
 
 .capital-dot-group.status-try3 .capital-dot-core {
-  fill: #ffd8a8;
+  fill: var(--px-orange);
 }
 .capital-dot-group.status-try3 .capital-dot-shine {
-  fill: var(--px-white);
+  fill: #ffd8a8;
 }
 
 .capital-dot-group.status-missed .capital-dot-core {
