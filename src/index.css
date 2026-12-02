@@ -1,0 +1,311 @@
+@import "tailwindcss";
+
+:root {
+  --px-black: #0f0e17;
+  --px-panel: #181425;
+  --px-panel-2: #262b44;
+  --px-border-light: #c0cbdc;
+  --px-border-mid: #5a6988;
+  --px-white: #f4f4f4;
+  --px-muted: #94a3b8;
+
+  --ocean-base: #1b3b6f;
+  --land-default: #5a6988;
+  --land-hover: #8b9bb4;
+  --land-stroke: #181425;
+  --land-inactive: #263452;
+  --land-neutral: #333c57;
+
+  --px-green: #38b764;
+  --px-green-hi: #a7f070;
+  --px-gold: #ffcd75;
+  --px-orange: #ef7d57;
+  --px-red: #b13e53;
+  --px-red-hi: #ff4f69;
+  --px-cyan: #41a6f6;
+  --px-cyan-hi: #73eff7;
+}
+
+* {
+  box-sizing: border-box;
+  border-radius: 0 !important;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--ocean-base);
+  color: var(--px-white);
+  font-family: "VT323", "Courier New", monospace;
+  font-size: 20px;
+  user-select: none;
+  image-rendering: pixelated;
+}
+
+.font-pixel-display {
+  font-family: "Press Start 2P", "Courier New", monospace;
+}
+
+.font-pixel-body {
+  font-family: "VT323", "Courier New", monospace;
+}
+
+.px-box {
+  background: var(--px-panel);
+  border: 3px solid var(--px-border-light);
+  box-shadow:
+    inset 0 0 0 3px var(--px-panel-2),
+    6px 6px 0 rgba(9, 10, 20, 0.85);
+}
+
+.px-btn {
+  font-family: "Press Start 2P", "Courier New", monospace;
+  font-size: 10px;
+  line-height: 1.4;
+  background: var(--px-panel-2);
+  color: var(--px-white);
+  border: 2px solid var(--px-border-light);
+  padding: 8px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow:
+    inset -2px -2px 0 #121524,
+    inset 2px 2px 0 #5a6988,
+    3px 3px 0 var(--px-black);
+  transition: transform 0.05s steps(2), background-color 0.1s ease;
+}
+
+.px-btn:hover {
+  background: #3a4466;
+  border-color: var(--px-cyan-hi);
+}
+
+.px-btn:focus-visible,
+.px-select:focus-visible {
+  outline: 2px solid var(--px-gold);
+  outline-offset: 2px;
+}
+
+.px-btn:active {
+  transform: translate(2px, 2px);
+  box-shadow:
+    inset 2px 2px 0 #121524,
+    1px 1px 0 var(--px-black);
+}
+
+.px-btn-primary {
+  background: #2563eb;
+  border-color: var(--px-cyan-hi);
+  box-shadow:
+    inset -2px -2px 0 #172554,
+    inset 2px 2px 0 #60a5fa,
+    3px 3px 0 var(--px-black);
+}
+
+.px-btn-primary:hover {
+  background: #3b82f6;
+}
+
+.px-btn-active {
+  background: var(--px-green);
+  color: var(--px-black);
+  border-color: var(--px-green-hi);
+  box-shadow:
+    inset -2px -2px 0 #1e6f50,
+    inset 2px 2px 0 #a7f070,
+    3px 3px 0 var(--px-black);
+}
+
+.px-btn-active:hover {
+  background: #48ca75;
+}
+
+.px-btn-warn {
+  background: var(--px-orange);
+  color: var(--px-black);
+  border-color: var(--px-gold);
+  box-shadow:
+    inset -2px -2px 0 #9a3412,
+    inset 2px 2px 0 #fde68a,
+    3px 3px 0 var(--px-black);
+}
+
+.px-btn-warn:hover {
+  background: #f5916f;
+}
+
+.px-select {
+  font-family: "Press Start 2P", "Courier New", monospace;
+  font-size: 10px;
+  line-height: 1.4;
+  background: var(--px-panel-2);
+  color: var(--px-white);
+  border: 2px solid var(--px-border-light);
+  padding: 8px 10px;
+  cursor: pointer;
+  box-shadow:
+    inset -2px -2px 0 #121524,
+    inset 2px 2px 0 #5a6988,
+    3px 3px 0 var(--px-black);
+}
+
+.px-select:hover {
+  background: #3a4466;
+  border-color: var(--px-cyan-hi);
+}
+
+/* SVG Map Styling */
+svg#ph-map {
+  width: 100%;
+  height: 100%;
+  display: block;
+  shape-rendering: crispEdges;
+}
+
+.province {
+  fill: var(--land-default);
+  stroke: var(--land-stroke);
+  stroke-width: 1.4px;
+  vector-effect: non-scaling-stroke;
+  cursor: pointer;
+}
+
+.province.is-hovered {
+  fill: var(--land-hover);
+  stroke: var(--px-white);
+  stroke-width: 2px;
+}
+
+.province.is-inactive {
+  fill: var(--land-inactive);
+  stroke: #142038;
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.province.is-neutral {
+  fill: var(--land-neutral);
+  stroke: #181425;
+  stroke-dasharray: 4 3;
+  cursor: default;
+}
+
+.province.status-try1 {
+  fill: var(--px-green);
+  stroke: var(--px-black);
+}
+.province.status-try1.is-hovered {
+  fill: var(--px-green-hi);
+}
+
+.province.status-try2 {
+  fill: var(--px-gold);
+  stroke: var(--px-black);
+}
+.province.status-try2.is-hovered {
+  fill: #fff3b0;
+}
+
+.province.status-try3 {
+  fill: var(--px-orange);
+  stroke: var(--px-black);
+}
+.province.status-try3.is-hovered {
+  fill: #ffa375;
+}
+
+.province.status-missed {
+  fill: var(--px-red);
+  stroke: var(--px-black);
+}
+.province.status-missed.is-hovered {
+  fill: var(--px-red-hi);
+}
+
+.province.flash-wrong {
+  fill: var(--px-red-hi) !important;
+  stroke: var(--px-white) !important;
+  stroke-width: 2.5px !important;
+}
+
+.province.is-revealed {
+  fill: var(--px-red-hi);
+  stroke: var(--px-white);
+  stroke-width: 2.5px;
+  animation: pxBlink 0.35s steps(2) infinite;
+}
+
+@keyframes pxBlink {
+  0%,
+  100% {
+    fill: var(--px-red-hi);
+  }
+  50% {
+    fill: var(--px-gold);
+  }
+}
+
+.px-shake {
+  animation: pxShake 0.28s steps(2);
+  border-color: var(--px-red-hi) !important;
+}
+
+@keyframes pxShake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-8px);
+  }
+  50% {
+    transform: translateX(8px);
+  }
+  75% {
+    transform: translateX(-4px);
+  }
+}
+
+.px-float-pop {
+  animation: floatUp 0.85s steps(8) forwards;
+}
+
+@keyframes floatUp {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -44px);
+  }
+}
+
+.px-blink-record {
+  animation: pxBlinkText 0.6s steps(2) infinite;
+}
+
+@keyframes pxBlinkText {
+  0%,
+  100% {
+    color: var(--px-green-hi);
+  }
+  50% {
+    color: var(--px-gold);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .province.is-revealed,
+  .px-shake,
+  .px-float-pop,
+  .px-blink-record {
+    animation: none !important;
+  }
+}

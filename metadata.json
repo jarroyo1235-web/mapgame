@@ -1,0 +1,6 @@
+{
+  "name": "Kabiseras 82",
+  "description": "Retro pixel-art Philippine provincial capitals map quiz with diminishing points, speedrun timer, and personal best records.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
