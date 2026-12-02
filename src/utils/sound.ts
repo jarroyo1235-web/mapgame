@@ -1,10 +1,12 @@
-type SoundKind = 'try1' | 'try23' | 'wrong' | 'fail' | 'win';
+type SoundKind = 'try1' | 'try23' | 'bonus' | 'wrong' | 'fail' | 'win';
 
 let sharedAudioCtx: AudioContext | null = null;
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  const Ctx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!Ctx) return null;
   if (!sharedAudioCtx) {
     sharedAudioCtx = new Ctx();
@@ -47,6 +49,11 @@ export function play8BitSfx(kind: SoundKind, enabled: boolean): void {
   } else if (kind === 'try23') {
     tone(659.25, t, 0.07, 'triangle', 0.075);
     tone(880.0, t + 0.06, 0.14, 'triangle', 0.075);
+  } else if (kind === 'bonus') {
+    tone(783.99, t, 0.06, 'square', 0.055);
+    tone(987.77, t + 0.06, 0.06, 'square', 0.055);
+    tone(1174.66, t + 0.12, 0.07, 'square', 0.055);
+    tone(1567.98, t + 0.19, 0.22, 'square', 0.06);
   } else if (kind === 'wrong') {
     tone(165, t, 0.09, 'sawtooth', 0.055);
     tone(110, t + 0.07, 0.12, 'sawtooth', 0.055);

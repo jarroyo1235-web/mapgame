@@ -70,7 +70,7 @@ body,
   background: var(--px-panel-2);
   color: var(--px-white);
   border: 2px solid var(--px-border-light);
-  padding: 8px 12px;
+  padding: 7px 11px;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
@@ -87,7 +87,8 @@ body,
 }
 
 .px-btn:focus-visible,
-.px-select:focus-visible {
+.px-select:focus-visible,
+.px-input:focus-visible {
   outline: 2px solid var(--px-gold);
   outline-offset: 2px;
 }
@@ -126,6 +127,20 @@ body,
   background: #48ca75;
 }
 
+.px-btn-cyan {
+  background: #0284c7;
+  color: var(--px-white);
+  border-color: var(--px-cyan-hi);
+  box-shadow:
+    inset -2px -2px 0 #075985,
+    inset 2px 2px 0 #38bdf8,
+    3px 3px 0 var(--px-black);
+}
+
+.px-btn-cyan:hover {
+  background: #0ea5e9;
+}
+
 .px-btn-warn {
   background: var(--px-orange);
   color: var(--px-black);
@@ -147,7 +162,7 @@ body,
   background: var(--px-panel-2);
   color: var(--px-white);
   border: 2px solid var(--px-border-light);
-  padding: 8px 10px;
+  padding: 7px 9px;
   cursor: pointer;
   box-shadow:
     inset -2px -2px 0 #121524,
@@ -160,26 +175,51 @@ body,
   border-color: var(--px-cyan-hi);
 }
 
-/* SVG Map Styling */
+.px-input {
+  font-family: "Press Start 2P", "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.4;
+  background: #0f0e17;
+  color: var(--px-white);
+  border: 2px solid var(--px-cyan-hi);
+  padding: 9px 12px;
+  box-shadow: inset 3px 3px 0 #07070c;
+  user-select: text;
+}
+
+.px-input::placeholder {
+  color: #64748b;
+  font-size: 10px;
+}
+
+/* Optimized GPU-friendly SVG Map Styling */
 svg#ph-map {
   width: 100%;
   height: 100%;
   display: block;
-  shape-rendering: crispEdges;
+  shape-rendering: optimizeSpeed;
+}
+
+.zoom-layer {
+  will-change: transform;
+}
+
+.is-zooming .province,
+.is-zooming .capital-dot-group {
+  pointer-events: none;
 }
 
 .province {
   fill: var(--land-default);
   stroke: var(--land-stroke);
-  stroke-width: 1.4px;
-  vector-effect: non-scaling-stroke;
+  stroke-width: calc(1.3px * var(--inv-k, 1));
   cursor: pointer;
 }
 
 .province.is-hovered {
   fill: var(--land-hover);
   stroke: var(--px-white);
-  stroke-width: 2px;
+  stroke-width: calc(1.9px * var(--inv-k, 1));
 }
 
 .province.is-inactive {
@@ -231,13 +271,20 @@ svg#ph-map {
 .province.flash-wrong {
   fill: var(--px-red-hi) !important;
   stroke: var(--px-white) !important;
-  stroke-width: 2.5px !important;
+  stroke-width: calc(2.4px * var(--inv-k, 1)) !important;
+}
+
+.province.is-target-prompt {
+  fill: var(--px-cyan);
+  stroke: var(--px-white);
+  stroke-width: calc(2.2px * var(--inv-k, 1));
+  animation: pxTargetPulse 0.7s steps(2) infinite;
 }
 
 .province.is-revealed {
   fill: var(--px-red-hi);
   stroke: var(--px-white);
-  stroke-width: 2.5px;
+  stroke-width: calc(2.4px * var(--inv-k, 1));
   animation: pxBlink 0.35s steps(2) infinite;
 }
 
@@ -251,6 +298,16 @@ svg#ph-map {
   }
 }
 
+@keyframes pxTargetPulse {
+  0%,
+  100% {
+    fill: var(--px-cyan);
+  }
+  50% {
+    fill: var(--px-cyan-hi);
+  }
+}
+
 /* Capital City Dots */
 .capital-dot-group {
   cursor: pointer;
@@ -261,9 +318,13 @@ svg#ph-map {
   pointer-events: none;
 }
 
+.capital-dot-scaler,
+.reveal-reticle {
+  transform: scale(var(--dot-scale, 1));
+}
+
 .capital-dot-core {
   fill: var(--px-white);
-  transition: fill 0.1s ease;
 }
 
 .capital-dot-shine {
@@ -310,6 +371,11 @@ svg#ph-map {
   fill: var(--px-red-hi) !important;
 }
 
+.capital-dot-group.is-target-prompt .capital-dot-core {
+  fill: var(--px-gold);
+  animation: pxTargetPulse 0.6s steps(2) infinite;
+}
+
 .capital-dot-group.is-revealed .capital-dot-core {
   fill: var(--px-gold);
   animation: pxBlink 0.35s steps(2) infinite;
@@ -337,7 +403,7 @@ svg#ph-map {
 }
 
 .px-float-pop {
-  animation: floatUp 0.85s steps(8) forwards;
+  animation: floatUp 0.9s steps(8) forwards;
 }
 
 @keyframes floatUp {
@@ -367,6 +433,8 @@ svg#ph-map {
 
 @media (prefers-reduced-motion: reduce) {
   .province.is-revealed,
+  .province.is-target-prompt,
+  .capital-dot-group.is-target-prompt .capital-dot-core,
   .px-shake,
   .px-float-pop,
   .px-blink-record {

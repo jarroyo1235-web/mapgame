@@ -1,7 +1,11 @@
 import React from 'react';
 import {
   SCOPE_LABELS,
+  VARIATION_LABELS,
   formatMs,
+  makeRecordKey,
+  type GameVariation,
+  type InputMethod,
   type ProvinceInfo,
   type QuizScope,
   type RecordsMap,
@@ -10,6 +14,7 @@ import {
 
 interface SummaryModalProps {
   score: number;
+  streakBonusTotal: number;
   elapsedMs: number;
   firstTryCount: number;
   totalCount: number;
@@ -28,6 +33,7 @@ interface SummaryModalProps {
 
 export const SummaryModal: React.FC<SummaryModalProps> = ({
   score,
+  streakBonusTotal,
   elapsedMs,
   firstTryCount,
   totalCount,
@@ -62,6 +68,12 @@ export const SummaryModal: React.FC<SummaryModalProps> = ({
 
         <p className="text-[20px] text-[#c0cbdc]">
           Best Streak: <span className="text-[#a7f070]">{bestStreak}</span> in a row
+          {streakBonusTotal > 0 && (
+            <span>
+              {' '}
+              · Streak Bonus: <span className="text-[#ffcd75]">+{streakBonusTotal} pts</span>
+            </span>
+          )}
         </p>
 
         <div className="grid grid-cols-3 gap-3 my-4">
@@ -139,29 +151,33 @@ export const SummaryModal: React.FC<SummaryModalProps> = ({
 
 interface RecordsModalProps {
   records: RecordsMap;
+  activeVariation: Exclude<GameVariation, 'study'>;
+  activeInput: InputMethod;
   onClear: () => void;
   onClose: () => void;
 }
 
 export const RecordsModal: React.FC<RecordsModalProps> = ({
   records,
+  activeVariation,
+  activeInput,
   onClear,
   onClose,
 }) => (
   <div className="fixed inset-0 bg-[#090a14]/88 flex items-center justify-center z-50 p-4">
     <div className="px-box w-full max-w-[580px] p-6 max-h-[90vh] overflow-y-auto">
-      <h2 className="font-pixel-display text-base text-[#ffcd75] mb-2 leading-relaxed">
+      <h2 className="font-pixel-display text-base text-[#ffcd75] mb-1 leading-relaxed">
         BEST SCORES &amp; TIMES
       </h2>
-      <p className="text-[20px] text-[#c0cbdc] mb-3">
-        Personal best scores and fastest clear times saved locally on this device.
+      <p className="text-[20px] text-[#73eff7] mb-3">
+        {VARIATION_LABELS[activeVariation]} · {activeInput === 'map' ? 'Map Click' : 'Type Answer'}
       </p>
 
       <table className="w-full border-collapse text-[19px]">
         <thead>
           <tr>
             <th className="border-2 border-[#5a6988] bg-[#262b44] px-2.5 py-2 text-left font-pixel-display text-[9px] text-[#ffcd75]">
-              MODE
+              REGION
             </th>
             <th className="border-2 border-[#5a6988] bg-[#262b44] px-2.5 py-2 text-left font-pixel-display text-[9px] text-[#ffcd75]">
               BEST SCORE
@@ -176,7 +192,7 @@ export const RecordsModal: React.FC<RecordsModalProps> = ({
         </thead>
         <tbody>
           {(Object.keys(SCOPE_LABELS) as QuizScope[]).map((scopeKey) => {
-            const rec = records[scopeKey];
+            const rec = records[makeRecordKey(activeVariation, activeInput, scopeKey)];
             return (
               <tr key={scopeKey}>
                 <td className="border-2 border-[#5a6988] px-2.5 py-1.5 text-[#f4f4f4]">
@@ -186,7 +202,7 @@ export const RecordsModal: React.FC<RecordsModalProps> = ({
                   {rec ? `${rec.bestScore} pts` : '---'}
                 </td>
                 <td className="border-2 border-[#5a6988] px-2.5 py-1.5 text-[#73eff7] tabular-nums">
-                  {rec && rec.bestTimeMs != null ? formatMs(rec.bestTimeMs) : '--:--.-'}
+                  {rec && rec.bestTimeMs !== null ? formatMs(rec.bestTimeMs) : '--:--.-'}
                 </td>
                 <td className="border-2 border-[#5a6988] px-2.5 py-1.5 text-[#c0cbdc] tabular-nums">
                   {rec ? rec.runs : 0}
@@ -198,11 +214,7 @@ export const RecordsModal: React.FC<RecordsModalProps> = ({
       </table>
 
       <div className="mt-5 flex justify-end gap-2">
-        <button
-          type="button"
-          onClick={onClear}
-          className="px-btn text-[#ff4f69]"
-        >
+        <button type="button" onClick={onClear} className="px-btn text-[#ff4f69]">
           Clear Records
         </button>
         <button type="button" onClick={onClose} className="px-btn px-btn-primary">

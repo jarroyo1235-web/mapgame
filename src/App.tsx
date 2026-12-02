@@ -9,12 +9,19 @@ import {
   PROVINCES,
   PROVINCE_BY_ID,
   SCOPE_LABELS,
+  STREAK_BONUS_BASE,
+  STREAK_STEP,
+  VARIATION_LABELS,
   clearRecords,
   formatMs,
+  isTypedAnswerMatch,
   loadRecords,
+  makeRecordKey,
   resolveFeatureProvinceId,
   saveRecords,
+  type GameVariation,
   type GeoFeatureProperties,
+  type InputMethod,
   type IslandGroup,
   type ProvinceInfo,
   type QuizScope,
@@ -27,8 +34,20 @@ import {
   type PhilippinePixelMapHandle,
 } from './components/PhilippinePixelMap';
 import { RecordsModal, SummaryModal } from './components/Modals';
+import { TimerDisplay } from './components/TimerDisplay';
 import { PixelHeart, PixelSunMark } from './components/PixelIcons';
 import { play8BitSfx } from './utils/sound';
+
+type AskKind =
+  | 'find-capital-dot'
+  | 'find-province'
+  | 'capital-to-province'
+  | 'province-to-capital';
+
+interface QuizQuestion {
+  province: ProvinceInfo;
+  askKind: AskKind;
+}
 
 interface ScorePopup {
   id: number;
@@ -71,14 +90,35 @@ function buildLocalFeatures(): MapFeature[] {
   return flat;
 }
 
+function buildQuestions(
+  pool: ProvinceInfo[],
+  variation: Exclude<GameVariation, 'study'>,
+): QuizQuestion[] {
+  const shuffled = shuffle(pool);
+  return shuffled.map((province, index) => {
+    let askKind: AskKind = 'find-capital-dot';
+    if (variation === 'provinces') {
+      askKind = 'find-province';
+    } else if (variation === 'mixed-map') {
+      askKind = index % 2 === 0 ? 'find-province' : 'find-capital-dot';
+    } else if (variation === 'pairs') {
+      askKind = index % 2 === 0 ? 'capital-to-province' : 'province-to-capital';
+    }
+    return { province, askKind };
+  });
+}
+
 export default function App() {
   const mapRef = useRef<PhilippinePixelMapHandle | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const promptBoxRef = useRef<HTMLDivElement | null>(null);
 
   // Offline bundled map data
   const features = useMemo<MapFeature[]>(() => buildLocalFeatures(), []);
 
   // Game settings & records
-  const [mode, setMode] = useState<'quiz' | 'study'>('quiz');
+  const [variation, setVariation] = useState<GameVariation>('capitals');
+  const [inputMethod, setInputMethod] = useState<InputMethod>('map');
   const [scope, setScope] = useState<QuizScope>('all');
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [records, setRecords] = useState<RecordsMap>(() => loadRecords());
@@ -86,13 +126,15 @@ export default function App() {
 
   // Active round state
   const [isCustomRetry, setIsCustomRetry] = useState(false);
-  const [queue, setQueue] = useState<ProvinceInfo[]>([]);
+  const [queue, setQueue] = useState<QuizQuestion[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [wrongCount, setWrongCount] = useState(0);
   const [awaitingNext, setAwaitingNext] = useState(false);
   const [revealedProvinceId, setRevealedProvinceId] = useState<string | null>(null);
   const [hintUsed, setHintUsed] = useState(false);
+  const [typedGuess, setTypedGuess] = useState('');
   const [score, setScore] = useState(0);
+  const [streakBonusTotal, setStreakBonusTotal] = useState(0);
   const [firstTryCount, setFirstTryCount] = useState(0);
   const [streak, setStreak] = useState(0);
   const [bestStreak, setBestStreak] = useState(0);
@@ -103,10 +145,10 @@ export default function App() {
   const [showSummary, setShowSummary] = useState(false);
   const [newRecordFlags, setNewRecordFlags] = useState({ score: false, time: false });
 
-  // Timer state
-  const [elapsedMs, setElapsedMs] = useState(0);
-  const startTimeRef = useRef<number | null>(null);
-  const timerRafRef = useRef<number | null>(null);
+  // Isolated Timer State (zero root re-renders while ticking)
+  const [timerRunning, setTimerRunning] = useState(false);
+  const [timerStartMs, setTimerStartMs] = useState<number | null>(null);
+  const [finalElapsedMs, setFinalElapsedMs] = useState(0);
 
   // Visual feedback
   const [shakePrompt, setShakePrompt] = useState(false);
@@ -117,7 +159,7 @@ export default function App() {
   const popupIdRef = useRef(0);
 
   const activeProvinceIds = useMemo(
-    () => new Set(queue.map((p) => p.id)),
+    () => new Set(queue.map((q) => q.province.id)),
     [queue],
   );
 
@@ -125,7 +167,7 @@ export default function App() {
     (message: string, variant: ToastState['variant'] = 'info') => {
       setToast({ message, variant });
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = window.setTimeout(() => setToast(null), 2300);
+      toastTimerRef.current = window.setTimeout(() => setToast(null), 2400);
     },
     [],
   );
@@ -135,27 +177,8 @@ export default function App() {
     setPopups((prev) => [...prev, { id, x, y, text, color }]);
     window.setTimeout(() => {
       setPopups((prev) => prev.filter((p) => p.id !== id));
-    }, 880);
+    }, 900);
   }, []);
-
-  const stopTimer = useCallback(() => {
-    if (timerRafRef.current !== null) {
-      cancelAnimationFrame(timerRafRef.current);
-      timerRafRef.current = null;
-    }
-  }, []);
-
-  const startTimer = useCallback(() => {
-    stopTimer();
-    startTimeRef.current = performance.now();
-    const tick = () => {
-      if (startTimeRef.current !== null) {
-        setElapsedMs(performance.now() - startTimeRef.current);
-        timerRafRef.current = requestAnimationFrame(tick);
-      }
-    };
-    timerRafRef.current = requestAnimationFrame(tick);
-  }, [stopTimer]);
 
   const getScopedProvinces = useCallback((targetScope: QuizScope): ProvinceInfo[] => {
     if (targetScope === 'luzon') return PROVINCES.filter((p) => p.island === 'luzon');
@@ -168,95 +191,134 @@ export default function App() {
   const startRound = useCallback(
     (
       nextScope: QuizScope = scope,
-      nextMode: 'quiz' | 'study' = mode,
+      nextVariation: GameVariation = variation,
+      nextInput: InputMethod = inputMethod,
       customPool: ProvinceInfo[] | null = null,
     ) => {
       if (autoAdvanceRef.current) {
         window.clearTimeout(autoAdvanceRef.current);
         autoAdvanceRef.current = null;
       }
-      stopTimer();
 
       const pool = customPool ? [...customPool] : getScopedProvinces(nextScope);
+      const nextQueue =
+        nextVariation === 'study' ? [] : buildQuestions(pool, nextVariation);
+
       setIsCustomRetry(Boolean(customPool));
-      setQueue(shuffle(pool));
+      setQueue(nextQueue);
       setCurrentIndex(0);
       setWrongCount(0);
       setAwaitingNext(false);
       setRevealedProvinceId(null);
       setHintUsed(false);
+      setTypedGuess('');
       setScore(0);
+      setStreakBonusTotal(0);
       setFirstTryCount(0);
       setStreak(0);
       setBestStreak(0);
       setResults(new Map());
-      setElapsedMs(0);
       setRoundEnded(false);
       setShowSummary(false);
       setNewRecordFlags({ score: false, time: false });
 
-      if (nextMode === 'quiz') {
-        startTimer();
+      if (nextVariation !== 'study') {
+        setTimerStartMs(performance.now());
+        setFinalElapsedMs(0);
+        setTimerRunning(true);
+      } else {
+        setTimerRunning(false);
+        setTimerStartMs(null);
+        setFinalElapsedMs(0);
       }
 
       const camTarget: 'all' | IslandGroup =
-        !customPool && (nextScope === 'luzon' || nextScope === 'visayas' || nextScope === 'mindanao')
+        !customPool &&
+        (nextScope === 'luzon' || nextScope === 'visayas' || nextScope === 'mindanao')
           ? nextScope
           : 'all';
-      window.setTimeout(() => mapRef.current?.zoomToIsland(camTarget), 40);
+      window.setTimeout(() => {
+        if (
+          nextInput === 'type' &&
+          nextVariation !== 'study' &&
+          nextVariation !== 'pairs' &&
+          nextQueue[0]
+        ) {
+          mapRef.current?.focusProvince(nextQueue[0].province.id);
+        } else {
+          mapRef.current?.zoomToIsland(camTarget);
+        }
+      }, 40);
     },
-    [getScopedProvinces, mode, scope, startTimer, stopTimer],
+    [getScopedProvinces, inputMethod, scope, variation],
   );
 
-  // Cleanup timers on unmount and start initial round immediately
+  // Cleanup timers on unmount & start initial round
   useEffect(() => {
     return () => {
-      stopTimer();
       if (autoAdvanceRef.current) window.clearTimeout(autoAdvanceRef.current);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
-  }, [stopTimer]);
+  }, []);
 
   const initializedRoundRef = useRef(false);
   useEffect(() => {
     if (features.length > 0 && !initializedRoundRef.current) {
       initializedRoundRef.current = true;
-      startRound('all', 'quiz', null);
+      startRound('all', 'capitals', 'map', null);
     }
   }, [features.length, startRound]);
 
+  // Focus input & auto-zoom map target in Type mode when moving to next question
+  const currentQuestion = queue[currentIndex] ?? null;
+  useEffect(() => {
+    if (
+      variation !== 'study' &&
+      inputMethod === 'type' &&
+      !roundEnded &&
+      !awaitingNext &&
+      currentQuestion
+    ) {
+      if (variation !== 'pairs') {
+        mapRef.current?.focusProvince(currentQuestion.province.id);
+      }
+      window.setTimeout(() => inputRef.current?.focus(), 30);
+    }
+  }, [awaitingNext, currentIndex, currentQuestion, inputMethod, roundEnded, variation]);
+
   const finishRound = useCallback(
-    (finalScore: number, finalBestStreak: number) => {
-      stopTimer();
-      const finalElapsed =
-        startTimeRef.current !== null ? performance.now() - startTimeRef.current : elapsedMs;
-      setElapsedMs(finalElapsed);
+    (finalScore: number) => {
+      const elapsed =
+        timerStartMs !== null ? performance.now() - timerStartMs : finalElapsedMs;
+      setTimerRunning(false);
+      setFinalElapsedMs(elapsed);
       setRoundEnded(true);
       play8BitSfx('win', soundEnabled);
 
       let scoreBeat = false;
       let timeBeat = false;
 
-      if (!isCustomRetry) {
-        const existing = records[scope];
+      if (!isCustomRetry && variation !== 'study') {
+        const key = makeRecordKey(variation, inputMethod, scope);
+        const existing = records[key];
         const prevScore = existing ? existing.bestScore : -1;
         const prevTime = existing?.bestTimeMs ?? null;
         const nextRuns = (existing?.runs ?? 0) + 1;
 
         if (finalScore > prevScore) scoreBeat = true;
-        if (finalScore > 0 && (prevTime === null || finalElapsed < prevTime)) {
+        if (finalScore > 0 && (prevTime === null || elapsed < prevTime)) {
           timeBeat = true;
         }
 
         const updated: RecordsMap = {
           ...records,
-          [scope]: {
+          [key]: {
             bestScore: Math.max(prevScore, finalScore),
             bestTimeMs:
               finalScore > 0
                 ? prevTime === null
-                  ? finalElapsed
-                  : Math.min(prevTime, finalElapsed)
+                  ? elapsed
+                  : Math.min(prevTime, elapsed)
                 : prevTime,
             runs: nextRuns,
           },
@@ -268,11 +330,20 @@ export default function App() {
       setNewRecordFlags({ score: scoreBeat, time: timeBeat });
       setShowSummary(true);
     },
-    [elapsedMs, isCustomRetry, records, scope, soundEnabled, stopTimer],
+    [
+      finalElapsedMs,
+      inputMethod,
+      isCustomRetry,
+      records,
+      scope,
+      soundEnabled,
+      timerStartMs,
+      variation,
+    ],
   );
 
   const proceedNext = useCallback(
-    (latestScore?: number, latestBestStreak?: number) => {
+    (latestScore?: number) => {
       if (autoAdvanceRef.current) {
         window.clearTimeout(autoAdvanceRef.current);
         autoAdvanceRef.current = null;
@@ -282,20 +353,22 @@ export default function App() {
       setAwaitingNext(false);
       setWrongCount(0);
       setHintUsed(false);
+      setTypedGuess('');
 
       const nextIdx = currentIndex + 1;
       if (nextIdx >= queue.length) {
         setCurrentIndex(nextIdx);
-        finishRound(latestScore ?? score, latestBestStreak ?? bestStreak);
+        finishRound(latestScore ?? score);
       } else {
         setCurrentIndex(nextIdx);
       }
     },
-    [bestStreak, currentIndex, finishRound, queue.length, score],
+    [currentIndex, finishRound, queue.length, score],
   );
 
   const revealAnswerAndPause = useCallback(
-    (target: ProvinceInfo) => {
+    (question: QuizQuestion) => {
+      const target = question.province;
       setAwaitingNext(true);
       setRevealedProvinceId(target.id);
       setStreak(0);
@@ -305,122 +378,87 @@ export default function App() {
         return next;
       });
       play8BitSfx('fail', soundEnabled);
-      showToastMsg(`0 pts — ${target.capital} is in ${target.id}.`, 'bad');
+      showToastMsg(
+        `0 pts — ${target.capital} is the capital of ${target.id}.`,
+        'bad',
+      );
 
       if (autoAdvanceRef.current) window.clearTimeout(autoAdvanceRef.current);
       autoAdvanceRef.current = window.setTimeout(() => {
         proceedNext();
-      }, 2500);
+      }, 2600);
     },
     [proceedNext, showToastMsg, soundEnabled],
   );
 
-  const handleDotClick = useCallback(
-    (provinceId: string, clientX: number, clientY: number) => {
-      const clickedProv = PROVINCE_BY_ID.get(provinceId);
-      if (!clickedProv) return;
+  const recordCorrectAnswer = useCallback(
+    (question: QuizQuestion, popupX: number, popupY: number) => {
+      const target = question.province;
+      const tryIndex = wrongCount;
+      const basePts = POINTS_BY_TRY[tryIndex] ?? 0;
+      const status: ResultStatus =
+        tryIndex === 0 ? 'try1' : tryIndex === 1 ? 'try2' : 'try3';
 
-      if (mode === 'study') {
+      const nextStreak = tryIndex === 0 ? streak + 1 : 0;
+      const hitStreakBonus = nextStreak > 0 && nextStreak % STREAK_STEP === 0;
+      const bonusPts = hitStreakBonus
+        ? STREAK_BONUS_BASE * (nextStreak / STREAK_STEP)
+        : 0;
+
+      const totalEarned = basePts + bonusPts;
+      const nextScore = score + totalEarned;
+      const nextBestStreak = Math.max(bestStreak, nextStreak);
+
+      setScore(nextScore);
+      setStreak(nextStreak);
+      setBestStreak(nextBestStreak);
+      if (bonusPts > 0) {
+        setStreakBonusTotal((b) => b + bonusPts);
+      }
+
+      if (tryIndex === 0) {
+        setFirstTryCount((c) => c + 1);
+      }
+
+      if (hitStreakBonus) {
+        play8BitSfx('bonus', soundEnabled);
+        spawnPopup(popupX, popupY, `+${basePts} (+${bonusPts} BONUS!)`, '#ffcd75');
         showToastMsg(
-          `${clickedProv.capital} — Province: ${clickedProv.id} (${clickedProv.region})`,
-          'info',
+          `${nextStreak} STREAK! +${bonusPts} bonus pts (${target.capital} · ${target.id})`,
+          'good',
         );
-        return;
-      }
-
-      if (roundEnded || currentIndex >= queue.length) return;
-
-      if (awaitingNext) {
-        proceedNext();
-        return;
-      }
-
-      const target = queue[currentIndex];
-      if (!target) return;
-
-      if (results.has(provinceId)) {
+      } else if (tryIndex === 0) {
+        play8BitSfx('try1', soundEnabled);
+        spawnPopup(popupX, popupY, `+${basePts}!`, '#a7f070');
         showToastMsg(
-          `Already found: ${clickedProv.capital} (${clickedProv.id})`,
-          'info',
+          `Nice! ${target.capital} · ${target.id} (+${basePts} pts)`,
+          'good',
         );
-        return;
-      }
-
-      if (provinceId === target.id) {
-        const tryIndex = wrongCount;
-        const pts = POINTS_BY_TRY[tryIndex] ?? 0;
-        const status: ResultStatus =
-          tryIndex === 0 ? 'try1' : tryIndex === 1 ? 'try2' : 'try3';
-
-        const nextScore = score + pts;
-        const nextStreak = tryIndex === 0 ? streak + 1 : 0;
-        const nextBestStreak = Math.max(bestStreak, nextStreak);
-
-        setScore(nextScore);
-        setStreak(nextStreak);
-        setBestStreak(nextBestStreak);
-
-        if (tryIndex === 0) {
-          setFirstTryCount((c) => c + 1);
-          play8BitSfx('try1', soundEnabled);
-          spawnPopup(clientX, clientY, `+${pts}!`, '#a7f070');
-          showToastMsg(
-            `Nice! ${target.capital} is in ${target.id} (+${pts} pts)`,
-            'good',
-          );
-        } else {
-          play8BitSfx('try23', soundEnabled);
-          spawnPopup(
-            clientX,
-            clientY,
-            `+${pts}`,
-            tryIndex === 1 ? '#ffcd75' : '#ef7d57',
-          );
-          showToastMsg(
-            `Found! ${target.capital} is in ${target.id} (+${pts} pts)`,
-            'warn',
-          );
-        }
-
-        setResults((prev) => {
-          const next = new Map(prev);
-          next.set(target.id, { status, points: pts });
-          return next;
-        });
-
-        proceedNext(nextScore, nextBestStreak);
       } else {
-        const nextWrong = wrongCount + 1;
-        setWrongCount(nextWrong);
-        setStreak(0);
-        play8BitSfx('wrong', soundEnabled);
-        spawnPopup(clientX, clientY, 'MISS!', '#ff4f69');
-        mapRef.current?.flashWrong(provinceId);
-
-        setShakePrompt(false);
-        requestAnimationFrame(() => setShakePrompt(true));
-        window.setTimeout(() => setShakePrompt(false), 300);
-
-        if (nextWrong >= MAX_TRIES) {
-          revealAnswerAndPause(target);
-        } else {
-          showToastMsg(
-            `Nope! That dot is ${clickedProv.capital} (${clickedProv.id}).`,
-            'bad',
-          );
-        }
+        play8BitSfx('try23', soundEnabled);
+        spawnPopup(
+          popupX,
+          popupY,
+          `+${basePts}`,
+          tryIndex === 1 ? '#ffcd75' : '#ef7d57',
+        );
+        showToastMsg(
+          `Found! ${target.capital} · ${target.id} (+${basePts} pts)`,
+          'warn',
+        );
       }
+
+      setResults((prev) => {
+        const next = new Map(prev);
+        next.set(target.id, { status, points: totalEarned });
+        return next;
+      });
+
+      proceedNext(nextScore);
     },
     [
-      awaitingNext,
       bestStreak,
-      currentIndex,
-      mode,
       proceedNext,
-      queue,
-      results,
-      revealAnswerAndPause,
-      roundEnded,
       score,
       showToastMsg,
       soundEnabled,
@@ -430,8 +468,158 @@ export default function App() {
     ],
   );
 
+  const recordWrongGuess = useCallback(
+    (
+      question: QuizQuestion,
+      popupX: number,
+      popupY: number,
+      feedbackMessage: string,
+      flashId?: string,
+    ) => {
+      const nextWrong = wrongCount + 1;
+      setWrongCount(nextWrong);
+      setStreak(0);
+      play8BitSfx('wrong', soundEnabled);
+      spawnPopup(popupX, popupY, 'MISS!', '#ff4f69');
+      if (flashId) {
+        mapRef.current?.flashWrong(flashId);
+      }
+
+      setShakePrompt(false);
+      requestAnimationFrame(() => setShakePrompt(true));
+      window.setTimeout(() => setShakePrompt(false), 300);
+
+      if (nextWrong >= MAX_TRIES) {
+        revealAnswerAndPause(question);
+      } else {
+        showToastMsg(feedbackMessage, 'bad');
+      }
+    },
+    [revealAnswerAndPause, showToastMsg, soundEnabled, spawnPopup, wrongCount],
+  );
+
+  // Determine which map click target the current question expects
+  const currentClickTarget: 'dot' | 'province' | 'none' = useMemo(() => {
+    if (variation === 'study' || inputMethod === 'type' || !currentQuestion) {
+      return variation === 'study' ? 'dot' : 'none';
+    }
+    return currentQuestion.askKind === 'find-province' ||
+      currentQuestion.askKind === 'capital-to-province'
+      ? 'province'
+      : 'dot';
+  }, [currentQuestion, inputMethod, variation]);
+
+  const showDotsOnMap = useMemo(() => {
+    if (variation === 'provinces') return false;
+    return true;
+  }, [variation]);
+
+  const targetPromptHighlight = useMemo(() => {
+    if (
+      variation === 'study' ||
+      inputMethod !== 'type' ||
+      variation === 'pairs' ||
+      roundEnded ||
+      awaitingNext ||
+      !currentQuestion
+    ) {
+      return null;
+    }
+    return {
+      provinceId: currentQuestion.province.id,
+      kind:
+        currentQuestion.askKind === 'find-province'
+          ? ('province' as const)
+          : ('dot' as const),
+    };
+  }, [awaitingNext, currentQuestion, inputMethod, roundEnded, variation]);
+
+  const handleDotClick = useCallback(
+    (provinceId: string, clientX: number, clientY: number) => {
+      const clickedProv = PROVINCE_BY_ID.get(provinceId);
+      if (!clickedProv) return;
+
+      if (variation === 'study') {
+        showToastMsg(
+          `${clickedProv.capital} — Province: ${clickedProv.id} (${clickedProv.region})`,
+          'info',
+        );
+        return;
+      }
+
+      if (roundEnded || !currentQuestion) return;
+      if (awaitingNext) {
+        proceedNext();
+        return;
+      }
+
+      if (inputMethod === 'type') {
+        showToastMsg('Type your answer in the box above!', 'info');
+        return;
+      }
+
+      if (currentClickTarget === 'province') {
+        // Clicking the dot in a province-click question still counts cleanly for that province!
+        if (results.has(provinceId)) {
+          showToastMsg(`Already answered: ${clickedProv.id}`, 'info');
+          return;
+        }
+        if (provinceId === currentQuestion.province.id) {
+          recordCorrectAnswer(currentQuestion, clientX, clientY);
+        } else {
+          recordWrongGuess(
+            currentQuestion,
+            clientX,
+            clientY,
+            `Nope! That was ${clickedProv.id}.`,
+            provinceId,
+          );
+        }
+        return;
+      }
+
+      if (results.has(provinceId)) {
+        showToastMsg(
+          `Already found: ${clickedProv.capital} (${clickedProv.id})`,
+          'info',
+        );
+        return;
+      }
+
+      if (provinceId === currentQuestion.province.id) {
+        recordCorrectAnswer(currentQuestion, clientX, clientY);
+      } else {
+        recordWrongGuess(
+          currentQuestion,
+          clientX,
+          clientY,
+          `Nope! That dot is ${clickedProv.capital} (${clickedProv.id}).`,
+          provinceId,
+        );
+      }
+    },
+    [
+      awaitingNext,
+      currentClickTarget,
+      currentQuestion,
+      inputMethod,
+      proceedNext,
+      recordCorrectAnswer,
+      recordWrongGuess,
+      results,
+      roundEnded,
+      showToastMsg,
+      variation,
+    ],
+  );
+
   const handleLandClick = useCallback(
-    (provinceId: string | null, rawName: string) => {
+    (
+      provinceId: string | null,
+      rawName: string,
+      clientX: number,
+      clientY: number,
+    ) => {
       if (!provinceId) {
         showToastMsg(`${rawName} is not a province.`, 'info');
         return;
@@ -439,7 +627,7 @@ export default function App() {
       const clickedProv = PROVINCE_BY_ID.get(provinceId);
       if (!clickedProv) return;
 
-      if (mode === 'study') {
+      if (variation === 'study') {
         showToastMsg(
           `${clickedProv.id} — Capital: ${clickedProv.capital} (${clickedProv.region})`,
           'info',
@@ -447,22 +635,95 @@ export default function App() {
         return;
       }
 
+      if (roundEnded || !currentQuestion) return;
       if (awaitingNext) {
         proceedNext();
         return;
       }
 
-      if (!roundEnded) {
+      if (inputMethod === 'type') {
+        showToastMsg('Type your answer in the box above!', 'info');
+        return;
+      }
+
+      if (currentClickTarget === 'dot') {
         showToastMsg('Click one of the city dots on the map!', 'info');
+        return;
+      }
+
+      if (results.has(provinceId)) {
+        showToastMsg(
+          `Already answered: ${clickedProv.id} (${clickedProv.capital})`,
+          'info',
+        );
+        return;
+      }
+
+      if (provinceId === currentQuestion.province.id) {
+        recordCorrectAnswer(currentQuestion, clientX, clientY);
+      } else {
+        recordWrongGuess(
+          currentQuestion,
+          clientX,
+          clientY,
+          `Nope! That province is ${clickedProv.id}.`,
+          provinceId,
+        );
       }
     },
-    [awaitingNext, mode, proceedNext, roundEnded, showToastMsg],
+    [
+      awaitingNext,
+      currentClickTarget,
+      currentQuestion,
+      inputMethod,
+      proceedNext,
+      recordCorrectAnswer,
+      recordWrongGuess,
+      results,
+      roundEnded,
+      showToastMsg,
+      variation,
+    ],
   );
 
-  // Keyboard shortcuts
+  const handleTypedSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (variation === 'study' || roundEnded || !currentQuestion) return;
+    if (awaitingNext) {
+      proceedNext();
+      return;
+    }
+    const trimmed = typedGuess.trim();
+    if (!trimmed) return;
+
+    const answerType: 'province' | 'capital' =
+      currentQuestion.askKind === 'find-province' ||
+      currentQuestion.askKind === 'capital-to-province'
+        ? 'province'
+        : 'capital';
+
+    const rect = promptBoxRef.current?.getBoundingClientRect();
+    const popX = rect ? rect.left + rect.width / 2 : window.innerWidth / 2;
+    const popY = rect ? rect.bottom + 8 : 220;
+
+    if (isTypedAnswerMatch(trimmed, currentQuestion.province, answerType)) {
+      recordCorrectAnswer(currentQuestion, popX, popY);
+    } else {
+      setTypedGuess('');
+      recordWrongGuess(
+        currentQuestion,
+        popX,
+        popY,
+        `Not "${trimmed}" — try again!`,
+      );
+    }
+  };
+
+  // Keyboard shortcuts (ignored while typing inside input)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (showSummary || showRecords) return;
+      const isTypingInInput = document.activeElement?.tagName === 'INPUT';
       const key = e.key.toLowerCase();
 
       if (awaitingNext && (key === ' ' || key === 'enter')) {
@@ -470,11 +731,18 @@ export default function App() {
         proceedNext();
         return;
       }
-      if (key === 'h' && mode === 'quiz' && !roundEnded && !awaitingNext) {
+      if (isTypingInInput) return;
+
+      if (key === 'h' && variation !== 'study' && !roundEnded && !awaitingNext) {
         setHintUsed(true);
-      } else if (key === 's' && mode === 'quiz' && !roundEnded && !awaitingNext) {
-        const cur = queue[currentIndex];
-        if (cur) revealAnswerAndPause(cur);
+      } else if (
+        key === 's' &&
+        variation !== 'study' &&
+        !roundEnded &&
+        !awaitingNext &&
+        currentQuestion
+      ) {
+        revealAnswerAndPause(currentQuestion);
       } else if (key === 'r') {
         mapRef.current?.zoomToIsland('all');
       }
@@ -483,52 +751,171 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     awaitingNext,
-    currentIndex,
-    mode,
+    currentQuestion,
     proceedNext,
-    queue,
     revealAnswerAndPause,
     roundEnded,
     showRecords,
     showSummary,
+    variation,
   ]);
 
-  const currentTarget = queue[currentIndex] ?? null;
   const triesLeft = Math.max(0, MAX_TRIES - wrongCount);
   const currentWorth = awaitingNext ? 0 : (POINTS_BY_TRY[wrongCount] ?? 0);
-  const currentScopeRecord = records[scope];
+  const activeVariationForRecords: Exclude<GameVariation, 'study'> =
+    variation === 'study' ? 'capitals' : variation;
+  const currentScopeRecord =
+    records[makeRecordKey(activeVariationForRecords, inputMethod, scope)];
+
+  const streakProgressInCycle = streak % STREAK_STEP;
+  const nextMilestoneBonus =
+    STREAK_BONUS_BASE * (Math.floor(streak / STREAK_STEP) + 1);
 
   const reviewItems = useMemo(() => {
     return queue
-      .map((province) => {
-        const res = results.get(province.id);
+      .map((q) => {
+        const res = results.get(q.province.id);
         if (!res || res.status === 'try1') return null;
-        return { province, status: res.status, points: res.points };
+        return { province: q.province, status: res.status, points: res.points };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
   }, [queue, results]);
+
+  // Prompt label & main text per variation/input
+  const promptContent = useMemo(() => {
+    if (!currentQuestion) return null;
+    const { province, askKind } = currentQuestion;
+    const displayCap = province.promptCapital || province.capital;
+
+    if (inputMethod === 'type') {
+      if (variation === 'pairs') {
+        if (askKind === 'capital-to-province') {
+          return {
+            badge: 'CAPITAL -> TYPE PROVINCE',
+            headline: displayCap,
+            hint: `Region: ${province.region} · Starts with "${province.id[0]}"`,
+            sub: 'Type the province for this capital',
+            placeholder: 'Type province name...',
+            answerText: `Answer: ${province.id} (+0 pts)`,
+          };
+        }
+        return {
+          badge: 'PROVINCE -> TYPE CAPITAL',
+          headline: province.id,
+          hint: `Region: ${province.region} · Starts with "${province.capital[0]}"`,
+          sub: 'Type the capital city of this province',
+          placeholder: 'Type capital city...',
+          answerText: `Answer: ${province.capital} (+0 pts)`,
+        };
+      }
+
+      if (askKind === 'find-province') {
+        return {
+          badge: 'TYPE HIGHLIGHTED PROVINCE',
+          headline: 'WHICH PROVINCE?',
+          hint: `Region: ${province.region} · Starts with "${province.id[0]}"`,
+          sub: 'Look at the glowing province on the map',
+          placeholder: 'Type province name...',
+          answerText: `Answer: ${province.id} (+0 pts)`,
+        };
+      }
+
+      return {
+        badge: 'TYPE HIGHLIGHTED CAPITAL',
+        headline: `IN ${province.id.toUpperCase()}`,
+        hint: `Region: ${province.region} · Starts with "${province.capital[0]}"`,
+        sub: 'Name the capital city marked on the map',
+        placeholder: 'Type capital city...',
+        answerText: `Answer: ${province.capital} (+0 pts)`,
+      };
+    }
+
+    // Map click mode
+    if (askKind === 'find-province') {
+      return {
+        badge:
+          variation === 'mixed-map' ? 'FIND PROVINCE ON MAP' : 'CLICK THIS PROVINCE',
+        headline: province.id,
+        hint: `Region clue: ${province.region}`,
+        sub: 'Click the matching province on the map',
+        placeholder: '',
+        answerText: `Answer: ${province.id} (+0 pts)`,
+      };
+    }
+
+    if (askKind === 'capital-to-province') {
+      return {
+        badge: 'CAPITAL -> CLICK PROVINCE',
+        headline: displayCap,
+        hint: `Region clue: ${province.region}`,
+        sub: 'Click the province with this capital',
+        placeholder: '',
+        answerText: `Answer: ${province.id} (+0 pts)`,
+      };
+    }
+
+    if (askKind === 'province-to-capital') {
+      return {
+        badge: 'PROVINCE -> CLICK CAPITAL DOT',
+        headline: province.id,
+        hint: `Region clue: ${province.region}`,
+        sub: `Click the capital dot inside ${province.id}`,
+        placeholder: '',
+        answerText: `Answer: ${province.capital} in ${province.id} (+0 pts)`,
+      };
+    }
+
+    return {
+      badge: variation === 'mixed-map' ? 'FIND CAPITAL DOT ON MAP' : 'FIND CAPITAL DOT',
+      headline: displayCap,
+      hint: `Region clue: ${province.region}`,
+      sub: 'Click the dot on the map where this capital is located',
+      placeholder: '',
+      answerText: `Answer: ${province.capital} in ${province.id} (+0 pts)`,
+    };
+  }, [currentQuestion, inputMethod, variation]);
 
   return (
     <div className="relative w-screen h-screen flex flex-col overflow-hidden bg-[#1b3b6f]">
       {/* Top HUD */}
       <header className="absolute top-3 left-3 right-3 z-20 flex flex-wrap items-start justify-between gap-2.5 pointer-events-none">
         {/* Left Control Dock */}
-        <div className="px-box px-3 py-2.5 flex flex-wrap items-center gap-3 pointer-events-auto">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 bg-[#ffcd75] border-2 border-[#f4f4f4] flex items-center justify-center shadow-[inset_-3px_-3px_0_#c97e28,3px_3px_0_#0f0e17]">
+        <div className="px-box px-3 py-2 flex flex-wrap items-center gap-2.5 pointer-events-auto">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 bg-[#ffcd75] border-2 border-[#f4f4f4] flex items-center justify-center shadow-[inset_-2px_-2px_0_#c97e28,2px_2px_0_#0f0e17]">
               <PixelSunMark />
             </div>
             <div>
-              <h1 className="font-pixel-display text-[12px] text-[#ffcd75] leading-none tracking-tight">
+              <h1 className="font-pixel-display text-[11px] text-[#ffcd75] leading-none">
                 KABISERAS 82
               </h1>
-              <p className="text-[16px] text-[#94a3b8] leading-none mt-1">
-                Philippine Capitals Atlas
+              <p className="text-[15px] text-[#94a3b8] leading-none mt-1">
+                PH Pixel Atlas
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            <select
+              aria-label="Select game mode"
+              className="px-select"
+              value={variation}
+              onChange={(e) => {
+                const next = e.target.value as GameVariation;
+                setVariation(next);
+                startRound(scope, next, inputMethod, null);
+              }}
+            >
+              {(Object.keys(VARIATION_LABELS) as Array<Exclude<GameVariation, 'study'>>).map(
+                (k) => (
+                  <option key={k} value={k}>
+                    {VARIATION_LABELS[k]}
+                  </option>
+                ),
+              )}
+              <option value="study">Atlas (Explore)</option>
+            </select>
+
             <select
               aria-label="Select region scope"
               className="px-select"
@@ -536,7 +923,7 @@ export default function App() {
               onChange={(e) => {
                 const next = e.target.value as QuizScope;
                 setScope(next);
-                startRound(next, mode, null);
+                startRound(next, variation, inputMethod, null);
               }}
             >
               {(Object.keys(SCOPE_LABELS) as QuizScope[]).map((k) => (
@@ -546,27 +933,36 @@ export default function App() {
               ))}
             </select>
 
-            <button
-              type="button"
-              onClick={() => {
-                setMode('quiz');
-                startRound(scope, 'quiz', null);
-              }}
-              className={`px-btn ${mode === 'quiz' ? 'px-btn-active' : ''}`}
-            >
-              Quiz
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setMode('study');
-                startRound(scope, 'study', null);
-              }}
-              className={`px-btn ${mode === 'study' ? 'px-btn-active' : ''}`}
-            >
-              Atlas
-            </button>
+            {variation !== 'study' && (
+              <div className="flex items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (inputMethod !== 'map') {
+                      setInputMethod('map');
+                      startRound(scope, variation, 'map', null);
+                    }
+                  }}
+                  className={`px-btn ${inputMethod === 'map' ? 'px-btn-active' : ''}`}
+                  title="Answer by clicking on the map"
+                >
+                  Click Map
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (inputMethod !== 'type') {
+                      setInputMethod('type');
+                      startRound(scope, variation, 'type', null);
+                    }
+                  }}
+                  className={`px-btn ${inputMethod === 'type' ? 'px-btn-cyan' : ''}`}
+                  title="Answer by typing the province or capital name"
+                >
+                  Type Name
+                </button>
+              </div>
+            )}
 
             <button
               type="button"
@@ -578,7 +974,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => startRound(scope, mode, null)}
+              onClick={() => startRound(scope, variation, inputMethod, null)}
               className="px-btn"
             >
               Restart
@@ -597,13 +993,13 @@ export default function App() {
 
         {/* Right Scoreboard HUD */}
         <div className="px-box px-3.5 py-2 pointer-events-auto flex flex-col">
-          <div className="flex items-center gap-5">
+          <div className="flex items-center gap-4 sm:gap-5">
             <div className="flex flex-col items-center">
               <span className="font-pixel-display text-[8px] text-[#94a3b8] mb-1">
                 SCORE
               </span>
               <span className="font-pixel-display text-[13px] text-[#ffcd75] tabular-nums">
-                {mode === 'study' ? '---' : score}
+                {variation === 'study' ? '---' : score}
               </span>
             </div>
 
@@ -612,30 +1008,54 @@ export default function App() {
                 STAGE
               </span>
               <span className="font-pixel-display text-[13px] text-[#f4f4f4] tabular-nums">
-                {mode === 'study' ? `${PROVINCES.length}` : `${results.size}/${queue.length}`}
+                {variation === 'study'
+                  ? `${PROVINCES.length}`
+                  : `${results.size}/${queue.length}`}
               </span>
             </div>
 
             <div className="flex flex-col items-center">
               <span className="font-pixel-display text-[8px] text-[#94a3b8] mb-1">
-                STREAK
+                STREAK (+{nextMilestoneBonus})
               </span>
-              <span className="font-pixel-display text-[13px] text-[#a7f070] tabular-nums">
-                {mode === 'study' ? '-' : streak}
-              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="font-pixel-display text-[13px] text-[#a7f070] tabular-nums">
+                  {variation === 'study' ? '-' : streak}
+                </span>
+                {variation !== 'study' && (
+                  <div
+                    className="flex items-center gap-0.5"
+                    title={`${streakProgressInCycle}/${STREAK_STEP} toward +${nextMilestoneBonus} streak bonus`}
+                  >
+                    {Array.from({ length: STREAK_STEP }).map((_, idx) => (
+                      <span
+                        key={idx}
+                        className={`w-1.5 h-2.5 border border-[#0f0e17] ${
+                          idx < streakProgressInCycle
+                            ? 'bg-[#ffcd75]'
+                            : 'bg-[#333c57]'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-col items-center">
               <span className="font-pixel-display text-[8px] text-[#94a3b8] mb-1">
                 TIME
               </span>
-              <span className="font-pixel-display text-[13px] text-[#73eff7] tabular-nums">
-                {mode === 'study' ? '--:--.-' : formatMs(elapsedMs)}
-              </span>
+              <TimerDisplay
+                isRunning={timerRunning}
+                startTimeMs={timerStartMs}
+                finalMs={finalElapsedMs}
+                inactive={variation === 'study'}
+              />
             </div>
           </div>
 
-          <div className="border-t-2 border-dashed border-[#5a6988] mt-1.5 pt-1 text-center text-[16px] text-[#ffcd75] tabular-nums">
+          <div className="border-t-2 border-dashed border-[#5a6988] mt-1.5 pt-1 text-center text-[15px] text-[#ffcd75] tabular-nums">
             {isCustomRetry
               ? 'Practice Run (Unranked)'
               : currentScopeRecord
@@ -649,26 +1069,27 @@ export default function App() {
         </div>
       </header>
 
-      {/* Target Capital Prompt Dock */}
-      <div className="absolute top-[94px] max-md:top-auto max-md:bottom-16 left-1/2 -translate-x-1/2 z-19 w-[min(510px,calc(100%-24px))] pointer-events-none">
+      {/* Target Prompt Dock */}
+      <div className="absolute top-[98px] max-md:top-auto max-md:bottom-16 left-1/2 -translate-x-1/2 z-19 w-[min(520px,calc(100%-24px))] pointer-events-none">
         <div
+          ref={promptBoxRef}
           className={`px-box px-4 py-3 text-center pointer-events-auto ${
             shakePrompt ? 'px-shake' : ''
           }`}
         >
-          {mode === 'study' ? (
+          {variation === 'study' ? (
             <>
               <div className="font-pixel-display text-[9px] text-[#73eff7] mb-1.5">
                 ATLAS EXPLORE MODE
               </div>
               <div className="font-pixel-display text-[16px] sm:text-[18px] text-[#f4f4f4] leading-snug">
-                CLICK ANY CITY DOT
+                CLICK ANY PROVINCE OR DOT
               </div>
               <div className="text-[19px] text-[#ffcd75] mt-1">
-                Hover or click any city dot or province to inspect its capital
+                Hover or click to inspect capitals and regions offline
               </div>
             </>
-          ) : roundEnded || !currentTarget ? (
+          ) : roundEnded || !currentQuestion || !promptContent ? (
             <>
               <div className="font-pixel-display text-[9px] text-[#a7f070] mb-1.5">
                 QUEST CLEARED
@@ -677,16 +1098,16 @@ export default function App() {
                 {score} PTS
               </div>
               <div className="text-[19px] text-[#c0cbdc] mt-1 tabular-nums">
-                Time: {formatMs(elapsedMs)} · 1st-try: {firstTryCount}/{queue.length}
+                Time: {formatMs(finalElapsedMs)} · 1st-try: {firstTryCount}/{queue.length}
               </div>
             </>
           ) : (
             <>
               <div className="flex items-center justify-between gap-2 mb-1.5">
-                <span className="font-pixel-display text-[9px] text-[#73eff7] tabular-nums">
+                <span className="font-pixel-display text-[8px] sm:text-[9px] text-[#73eff7] tabular-nums">
                   {awaitingNext
                     ? 'OUT OF TRIES · +0 PTS'
-                    : `WORTH: +${currentWorth} PTS`}
+                    : `${promptContent.badge} · +${currentWorth} PTS`}
                 </span>
                 <span
                   className="inline-flex items-center gap-1"
@@ -699,20 +1120,41 @@ export default function App() {
               </div>
 
               <div className="font-pixel-display text-[15px] sm:text-[20px] leading-snug text-[#f4f4f4] drop-shadow-[3px_3px_0_#0f0e17]">
-                {currentTarget.promptCapital || currentTarget.capital}
+                {promptContent.headline}
               </div>
 
               <div
-                className={`text-[19px] min-h-[24px] mt-1 ${
+                className={`text-[18px] min-h-[22px] mt-1 ${
                   awaitingNext ? 'text-[#ff4f69] font-bold' : 'text-[#ffcd75]'
                 }`}
               >
                 {awaitingNext
-                  ? `Answer: ${currentTarget.capital} in ${currentTarget.id} (+0 pts)`
+                  ? promptContent.answerText
                   : hintUsed
-                    ? `Region clue: ${currentTarget.region}`
-                    : 'Click the dot on the map where this capital is located'}
+                    ? promptContent.hint
+                    : promptContent.sub}
               </div>
+
+              {inputMethod === 'type' && !awaitingNext && (
+                <form
+                  onSubmit={handleTypedSubmit}
+                  className="mt-2 flex items-center justify-center gap-2"
+                >
+                  <input
+                    ref={inputRef}
+                    type="text"
+                    value={typedGuess}
+                    onChange={(e) => setTypedGuess(e.target.value)}
+                    placeholder={promptContent.placeholder}
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="px-input flex-1 min-w-0 max-w-[290px]"
+                  />
+                  <button type="submit" className="px-btn px-btn-primary">
+                    Submit
+                  </button>
+                </form>
+              )}
 
               <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
                 {!awaitingNext ? (
@@ -721,18 +1163,30 @@ export default function App() {
                       type="button"
                       onClick={() => setHintUsed(true)}
                       className="px-btn"
-                      title="Show region clue (H)"
+                      title="Show clue (H)"
                     >
-                      Hint (H)
+                      Hint
                     </button>
                     <button
                       type="button"
-                      onClick={() => revealAnswerAndPause(currentTarget)}
+                      onClick={() => revealAnswerAndPause(currentQuestion)}
                       className="px-btn"
                       title="Reveal answer for 0 points (S)"
                     >
-                      Give Up (S)
+                      Give Up
                     </button>
+                    {inputMethod === 'type' && variation !== 'pairs' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          mapRef.current?.focusProvince(currentQuestion.province.id)
+                        }
+                        className="px-btn"
+                        title="Center map on highlighted target"
+                      >
+                        Locate
+                      </button>
+                    )}
                   </>
                 ) : (
                   <button
@@ -753,10 +1207,13 @@ export default function App() {
       <PhilippinePixelMap
         ref={mapRef}
         features={features}
-        mode={mode}
+        mode={variation === 'study' ? 'study' : 'quiz'}
+        showDots={showDotsOnMap}
+        clickTarget={currentClickTarget}
         activeProvinceIds={activeProvinceIds}
         results={results}
         revealedProvinceId={revealedProvinceId}
+        targetPromptHighlight={targetPromptHighlight}
         onDotClick={handleDotClick}
         onLandClick={handleLandClick}
       />
@@ -779,33 +1236,67 @@ export default function App() {
           <span className="w-3.5 h-3.5 bg-[#b13e53] border-2 border-[#0f0e17] shrink-0" />
           <span>Revealed (+0)</span>
         </div>
+        <div className="border-t border-dashed border-[#5a6988] mt-1 pt-1 text-[15px] text-[#ffcd75]">
+          Every 5 Streak = +50/+100...
+        </div>
       </aside>
 
       {/* Camera & Zoom Controls */}
       <div className="absolute right-3 bottom-4 z-20 flex flex-col gap-2">
         <div className="px-box p-1.5 flex flex-col gap-1.5">
-          <button type="button" onClick={() => mapRef.current?.zoomToIsland('all')} className="px-btn !px-2.5 !py-1.5">
+          <button
+            type="button"
+            onClick={() => mapRef.current?.zoomToIsland('all')}
+            className="px-btn !px-2.5 !py-1.5"
+          >
             PH
           </button>
-          <button type="button" onClick={() => mapRef.current?.zoomToIsland('luzon')} className="px-btn !px-2.5 !py-1.5">
+          <button
+            type="button"
+            onClick={() => mapRef.current?.zoomToIsland('luzon')}
+            className="px-btn !px-2.5 !py-1.5"
+          >
             LUZ
           </button>
-          <button type="button" onClick={() => mapRef.current?.zoomToIsland('visayas')} className="px-btn !px-2.5 !py-1.5">
+          <button
+            type="button"
+            onClick={() => mapRef.current?.zoomToIsland('visayas')}
+            className="px-btn !px-2.5 !py-1.5"
+          >
             VIS
           </button>
-          <button type="button" onClick={() => mapRef.current?.zoomToIsland('mindanao')} className="px-btn !px-2.5 !py-1.5">
+          <button
+            type="button"
+            onClick={() => mapRef.current?.zoomToIsland('mindanao')}
+            className="px-btn !px-2.5 !py-1.5"
+          >
             MIN
           </button>
         </div>
 
         <div className="px-box p-1.5 flex flex-col gap-1.5">
-          <button type="button" onClick={() => mapRef.current?.zoomBy(1.6)} className="px-btn !px-2.5 !py-1.5" aria-label="Zoom in">
+          <button
+            type="button"
+            onClick={() => mapRef.current?.zoomBy(1.6)}
+            className="px-btn !px-2.5 !py-1.5"
+            aria-label="Zoom in"
+          >
             +
           </button>
-          <button type="button" onClick={() => mapRef.current?.zoomBy(1 / 1.6)} className="px-btn !px-2.5 !py-1.5" aria-label="Zoom out">
+          <button
+            type="button"
+            onClick={() => mapRef.current?.zoomBy(1 / 1.6)}
+            className="px-btn !px-2.5 !py-1.5"
+            aria-label="Zoom out"
+          >
             -
           </button>
-          <button type="button" onClick={() => mapRef.current?.zoomToIsland('all')} className="px-btn !px-2.5 !py-1.5" title="Reset Camera (R)">
+          <button
+            type="button"
+            onClick={() => mapRef.current?.zoomToIsland('all')}
+            className="px-btn !px-2.5 !py-1.5"
+            title="Reset Camera (R)"
+          >
             RST
           </button>
         </div>
@@ -848,7 +1339,8 @@ export default function App() {
       {showSummary && (
         <SummaryModal
           score={score}
-          elapsedMs={elapsedMs}
+          streakBonusTotal={streakBonusTotal}
+          elapsedMs={finalElapsedMs}
           firstTryCount={firstTryCount}
           totalCount={queue.length}
           bestStreak={bestStreak}
@@ -858,12 +1350,12 @@ export default function App() {
           onRetryMissed={() => {
             const missed = reviewItems.map((item) => item.province);
             setShowSummary(false);
-            if (missed.length > 0) startRound(scope, 'quiz', missed);
+            if (missed.length > 0) startRound(scope, variation, inputMethod, missed);
           }}
           onViewMap={() => setShowSummary(false)}
           onPlayAgain={() => {
             setShowSummary(false);
-            startRound(scope, 'quiz', null);
+            startRound(scope, variation, inputMethod, null);
           }}
         />
       )}
@@ -871,6 +1363,8 @@ export default function App() {
       {showRecords && (
         <RecordsModal
           records={records}
+          activeVariation={activeVariationForRecords}
+          activeInput={inputMethod}
           onClear={() => {
             clearRecords();
             setRecords({});

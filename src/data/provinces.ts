@@ -1,5 +1,7 @@
 export type IslandGroup = 'luzon' | 'visayas' | 'mindanao';
 export type QuizScope = 'all' | 'luzon' | 'visayas' | 'mindanao' | 'quick15';
+export type GameVariation = 'capitals' | 'provinces' | 'mixed-map' | 'pairs' | 'study';
+export type InputMethod = 'map' | 'type';
 export type ResultStatus = 'try1' | 'try2' | 'try3' | 'missed';
 
 export interface ProvinceInfo {
@@ -19,18 +21,28 @@ export interface ScopeRecord {
   runs: number;
 }
 
-export type RecordsMap = Partial<Record<QuizScope, ScopeRecord>>;
+export type RecordsMap = Record<string, ScopeRecord>;
 
 export const MAX_TRIES = 3;
 export const POINTS_BY_TRY = [100, 60, 30] as const;
-export const STORAGE_KEY = 'kabiseras_pixel_records_v1';
+export const STREAK_STEP = 5;
+export const STREAK_BONUS_BASE = 50; // +50 at 5, +100 at 10, +150 at 15, ...
+export const STORAGE_KEY = 'kabiseras_pixel_records_v2';
+const LEGACY_STORAGE_KEY = 'kabiseras_pixel_records_v1';
 
 export const SCOPE_LABELS: Record<QuizScope, string> = {
-  all: 'All Philippines (82)',
+  all: 'All PH (82)',
   luzon: 'Luzon (38)',
   visayas: 'Visayas (16)',
   mindanao: 'Mindanao (28)',
   quick15: 'Quick 15',
+};
+
+export const VARIATION_LABELS: Record<Exclude<GameVariation, 'study'>, string> = {
+  capitals: 'Capitals (Base)',
+  provinces: 'Provinces Only',
+  'mixed-map': 'Mixed (Prov / Cap)',
+  pairs: 'Prov <-> Capital',
 };
 
 export const PROVINCES: ProvinceInfo[] = [
@@ -108,7 +120,7 @@ export const PROVINCES: ProvinceInfo[] = [
 
   { id: 'Bukidnon', capital: 'Malaybalay', region: 'Region X (N. Mindanao)', island: 'mindanao', lat: 8.158, lng: 125.128 },
   { id: 'Camiguin', capital: 'Mambajao', region: 'Region X (N. Mindanao)', island: 'mindanao', lat: 9.250, lng: 124.721 },
-  { id: 'Lanao del Norte', capital: 'Tubod', region: 'Region X (N. Mindanao)', island: 'mindanao', lat: 8.055, lng: 123.791 },
+  { id: 'Lanao del Norte', capital: 'Tubod', region: 'Region X (N. Mindanao)', island: 'mindanao', lat: 8.040, lng: 123.800 },
   { id: 'Misamis Occidental', capital: 'Oroquieta', region: 'Region X (N. Mindanao)', island: 'mindanao', lat: 8.486, lng: 123.805 },
   { id: 'Misamis Oriental', capital: 'Cagayan de Oro', region: 'Region X (N. Mindanao)', island: 'mindanao', lat: 8.454, lng: 124.632 },
 
@@ -224,6 +236,55 @@ export function resolveFeatureProvinceId(props: GeoFeatureProperties = {}): stri
   return null;
 }
 
+export function normalizeGeoAnswer(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\bsta\.?\b/g, 'santa')
+    .replace(/\bsto\.?\b/g, 'santo')
+    .replace(/\bmt\.?\b/g, 'mountain')
+    .replace(/[-'.]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isTypedAnswerMatch(
+  rawInput: string,
+  target: ProvinceInfo,
+  answerType: 'province' | 'capital',
+): boolean {
+  const guess = normalizeGeoAnswer(rawInput);
+  if (!guess) return false;
+
+  const accepted = new Set<string>();
+
+  if (answerType === 'province') {
+    accepted.add(normalizeGeoAnswer(target.id));
+    if (target.id === 'Cotabato') accepted.add('north cotabato');
+    if (target.id === 'Davao de Oro') accepted.add('compostela valley');
+    if (target.id === 'Samar') accepted.add('western samar');
+    if (target.id === 'Occidental Mindoro') accepted.add('mindoro occidental');
+    if (target.id === 'Oriental Mindoro') accepted.add('mindoro oriental');
+  } else {
+    const capNorm = normalizeGeoAnswer(target.capital);
+    accepted.add(capNorm);
+    if (capNorm.endsWith(' city')) {
+      accepted.add(capNorm.replace(/\s+city$/, '').trim());
+    } else {
+      accepted.add(`${capNorm} city`);
+    }
+    if (target.id === 'Antique') accepted.add('san jose');
+    if (target.id === 'Misamis Oriental') accepted.add('cdo');
+    if (target.id === 'Cavite') accepted.add('trece martires');
+    if (target.id === 'Cavite') accepted.add('trece martires city');
+    if (target.id === 'La Union') accepted.add('san fernando ilocos');
+    if (target.id === 'Pampanga') accepted.add('san fernando central luzon');
+  }
+
+  return accepted.has(guess);
+}
+
 export function formatMs(ms: number): string {
   const totalTenths = Math.floor(ms / 100);
   const tenths = totalTenths % 10;
@@ -233,10 +294,31 @@ export function formatMs(ms: number): string {
   return `${m}:${s}.${tenths}`;
 }
 
+export function makeRecordKey(
+  variation: Exclude<GameVariation, 'study'>,
+  inputMethod: InputMethod,
+  scope: QuizScope,
+): string {
+  return `${variation}__${inputMethod}__${scope}`;
+}
+
 export function loadRecords(): RecordsMap {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as RecordsMap) : {};
+    if (raw) return JSON.parse(raw) as RecordsMap;
+
+    // Migrate v1 records into capitals__map__<scope>
+    const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (legacy) {
+      const parsed = JSON.parse(legacy) as Record<string, ScopeRecord>;
+      const migrated: RecordsMap = {};
+      for (const [scope, rec] of Object.entries(parsed)) {
+        migrated[`capitals__map__${scope}`] = rec;
+      }
+      saveRecords(migrated);
+      return migrated;
+    }
+    return {};
   } catch {
     return {};
   }
@@ -253,6 +335,7 @@ export function saveRecords(records: RecordsMap): void {
 export function clearRecords(): void {
   try {
     localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
   } catch {
     // Ignore
   }
