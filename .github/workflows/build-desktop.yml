@@ -48,7 +48,7 @@ jobs:
           workspaces: './src-tauri -> target'
 
       - name: Install npm dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Generate Tauri app icons
         run: npx --yes @tauri-apps/cli@2 icon src-tauri/app-icon.png
