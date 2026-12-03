@@ -137,6 +137,7 @@ export default function App() {
   const [variation, setVariation] = useState<GameVariation>('capitals');
   const [inputMethod, setInputMethod] = useState<InputMethod>('map');
   const [scope, setScope] = useState<QuizScope>('all');
+  const [hardMode, setHardMode] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [records, setRecords] = useState<RecordsMap>(() => loadRecords());
   const [showRecords, setShowRecords] = useState(false);
@@ -197,6 +198,22 @@ export default function App() {
     }
     return { provinceResults: provMap, dotResults: dotMap };
   }, [questionResults, variation]);
+
+  const displayProvinceResults = useMemo(
+    () =>
+      hardMode && !roundEnded
+        ? new Map<string, { status: ResultStatus; points: number }>()
+        : provinceResults,
+    [hardMode, provinceResults, roundEnded],
+  );
+
+  const displayDotResults = useMemo(
+    () =>
+      hardMode && !roundEnded
+        ? new Map<string, { status: ResultStatus; points: number }>()
+        : dotResults,
+    [dotResults, hardMode, roundEnded],
+  );
 
   const activeProvinceIds = useMemo(() => {
     if (variation === 'study') {
@@ -354,7 +371,7 @@ export default function App() {
       let timeBeat = false;
 
       if (!isCustomRetry && variation !== 'study') {
-        const key = makeRecordKey(variation, inputMethod, scope);
+        const key = makeRecordKey(variation, inputMethod, scope, hardMode);
         const existing = records[key];
         const prevScore = existing ? existing.bestScore : -1;
         const prevTime = existing?.bestTimeMs ?? null;
@@ -387,6 +404,7 @@ export default function App() {
     },
     [
       finalElapsedMs,
+      hardMode,
       inputMethod,
       isCustomRetry,
       records,
@@ -638,7 +656,7 @@ export default function App() {
 
       if (currentClickTarget === 'province') {
         // Clicking the dot in a province-click question still counts cleanly for that province!
-        if (provinceResults.has(provinceId)) {
+        if (!hardMode && provinceResults.has(provinceId)) {
           showToastMsg(`Already answered: ${clickedProv.id}`, 'info');
           return;
         }
@@ -656,7 +674,7 @@ export default function App() {
         return;
       }
 
-      if (dotResults.has(provinceId)) {
+      if (!hardMode && dotResults.has(provinceId)) {
         showToastMsg(
           variation === 'mixed-map'
             ? `Already found: ${clickedProv.capital}`
@@ -685,6 +703,7 @@ export default function App() {
       currentClickTarget,
       currentQuestion,
       dotResults,
+      hardMode,
       inputMethod,
       proceedNext,
       provinceResults,
@@ -734,7 +753,7 @@ export default function App() {
         return;
       }
 
-      if (provinceResults.has(provinceId)) {
+      if (!hardMode && provinceResults.has(provinceId)) {
         showToastMsg(
           variation === 'mixed-map'
             ? `Already found: ${clickedProv.id}`
@@ -760,6 +779,7 @@ export default function App() {
       awaitingNext,
       currentClickTarget,
       currentQuestion,
+      hardMode,
       inputMethod,
       proceedNext,
       provinceResults,
@@ -858,7 +878,7 @@ export default function App() {
   const activeVariationForRecords: Exclude<GameVariation, 'study'> =
     variation === 'study' ? 'capitals' : variation;
   const currentScopeRecord =
-    records[makeRecordKey(activeVariationForRecords, inputMethod, scope)];
+    records[makeRecordKey(activeVariationForRecords, inputMethod, scope, hardMode)];
 
   const streakProgressInCycle = streak % STREAK_STEP;
   const nextMilestoneBonus =
@@ -1036,34 +1056,49 @@ export default function App() {
             </select>
 
             {variation !== 'study' && (
-              <div className="flex items-center">
+              <>
+                <div className="flex items-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (inputMethod !== 'map') {
+                        setInputMethod('map');
+                        startRound(scope, variation, 'map', null);
+                      }
+                    }}
+                    className={`px-btn ${inputMethod === 'map' ? 'px-btn-active' : ''}`}
+                    title="Answer by clicking on the map"
+                  >
+                    Click Map
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (inputMethod !== 'type') {
+                        setInputMethod('type');
+                        startRound(scope, variation, 'type', null);
+                      }
+                    }}
+                    className={`px-btn ${inputMethod === 'type' ? 'px-btn-cyan' : ''}`}
+                    title="Answer by typing the province or capital name"
+                  >
+                    Type Name
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => {
-                    if (inputMethod !== 'map') {
-                      setInputMethod('map');
-                      startRound(scope, variation, 'map', null);
-                    }
+                    const nextHard = !hardMode;
+                    setHardMode(nextHard);
+                    startRound(scope, variation, inputMethod, null);
                   }}
-                  className={`px-btn ${inputMethod === 'map' ? 'px-btn-active' : ''}`}
-                  title="Answer by clicking on the map"
+                  className={`px-btn ${hardMode ? 'px-btn-warn' : ''}`}
+                  title="Hard Mode: hide map colors until you complete the entire round"
                 >
-                  Click Map
+                  {hardMode ? 'Hard: ON' : 'Hard: OFF'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (inputMethod !== 'type') {
-                      setInputMethod('type');
-                      startRound(scope, variation, 'type', null);
-                    }
-                  }}
-                  className={`px-btn ${inputMethod === 'type' ? 'px-btn-cyan' : ''}`}
-                  title="Answer by typing the province or capital name"
-                >
-                  Type Name
-                </button>
-              </div>
+              </>
             )}
 
             <button
@@ -1325,8 +1360,8 @@ export default function App() {
         showDots={showDotsOnMap}
         clickTarget={currentClickTarget}
         activeProvinceIds={activeProvinceIds}
-        provinceResults={provinceResults}
-        dotResults={dotResults}
+        provinceResults={displayProvinceResults}
+        dotResults={displayDotResults}
         revealedTarget={revealedTarget}
         targetPromptHighlight={targetPromptHighlight}
         onDotClick={handleDotClick}
@@ -1357,6 +1392,11 @@ export default function App() {
         <div className="text-[15px] text-[#ef7d57]">
           Hint = -50% pts
         </div>
+        {hardMode && variation !== 'study' && (
+          <div className="text-[15px] text-[#ff4f69]">
+            Hard: Colored at clear
+          </div>
+        )}
       </aside>
 
       {/* Map Island / Region Play Selector */}
@@ -1452,6 +1492,7 @@ export default function App() {
           score={score}
           streakBonusTotal={streakBonusTotal}
           hintsUsedCount={hintsUsedCount}
+          hardMode={hardMode}
           elapsedMs={finalElapsedMs}
           firstTryCount={firstTryCount}
           totalCount={queue.length}
@@ -1479,6 +1520,7 @@ export default function App() {
           records={records}
           activeVariation={activeVariationForRecords}
           activeInput={inputMethod}
+          activeHardMode={hardMode}
           onClear={() => {
             clearRecords();
             setRecords({});

@@ -304,8 +304,11 @@ export function makeRecordKey(
   variation: Exclude<GameVariation, 'study'>,
   inputMethod: InputMethod,
   scope: QuizScope,
+  hardMode = false,
 ): string {
-  return `${variation}__${inputMethod}__${scope}`;
+  return hardMode
+    ? `${variation}__${inputMethod}__${scope}__hard`
+    : `${variation}__${inputMethod}__${scope}`;
 }
 
 export function loadRecords(): RecordsMap {

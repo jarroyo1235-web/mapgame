@@ -16,6 +16,7 @@ interface SummaryModalProps {
   score: number;
   streakBonusTotal: number;
   hintsUsedCount?: number;
+  hardMode?: boolean;
   elapsedMs: number;
   firstTryCount: number;
   totalCount: number;
@@ -37,6 +38,7 @@ export const SummaryModal: React.FC<SummaryModalProps> = ({
   score,
   streakBonusTotal,
   hintsUsedCount = 0,
+  hardMode = false,
   elapsedMs,
   firstTryCount,
   totalCount,
@@ -59,8 +61,13 @@ export const SummaryModal: React.FC<SummaryModalProps> = ({
   return (
     <div className="fixed inset-0 bg-[#090a14]/88 flex items-center justify-center z-50 p-4">
       <div className="px-box w-full max-w-[560px] p-6 max-h-[90vh] overflow-y-auto">
-        <h2 className="font-pixel-display text-base text-[#ffcd75] mb-2 leading-relaxed">
-          ROUND COMPLETE!
+        <h2 className="font-pixel-display text-base text-[#ffcd75] mb-2 leading-relaxed flex flex-wrap items-center gap-2">
+          <span>ROUND COMPLETE!</span>
+          {hardMode && (
+            <span className="bg-[#ef7d57] text-[#0f0e17] text-[10px] px-2 py-0.5 border border-[#ffcd75]">
+              HARD MODE
+            </span>
+          )}
         </h2>
 
         {hasNewRecord && (
@@ -176,6 +183,7 @@ interface RecordsModalProps {
   records: RecordsMap;
   activeVariation: Exclude<GameVariation, 'study'>;
   activeInput: InputMethod;
+  activeHardMode?: boolean;
   onClear: () => void;
   onClose: () => void;
 }
@@ -184,6 +192,7 @@ export const RecordsModal: React.FC<RecordsModalProps> = ({
   records,
   activeVariation,
   activeInput,
+  activeHardMode = false,
   onClear,
   onClose,
 }) => (
@@ -194,6 +203,7 @@ export const RecordsModal: React.FC<RecordsModalProps> = ({
       </h2>
       <p className="text-[20px] text-[#73eff7] mb-3">
         {VARIATION_LABELS[activeVariation]} · {activeInput === 'map' ? 'Map Click' : 'Type Answer'}
+        {activeHardMode ? ' · Hard Mode' : ''}
       </p>
 
       <table className="w-full border-collapse text-[19px]">
@@ -215,7 +225,10 @@ export const RecordsModal: React.FC<RecordsModalProps> = ({
         </thead>
         <tbody>
           {(Object.keys(SCOPE_LABELS) as QuizScope[]).map((scopeKey) => {
-            const rec = records[makeRecordKey(activeVariation, activeInput, scopeKey)];
+            const rec =
+              records[
+                makeRecordKey(activeVariation, activeInput, scopeKey, activeHardMode)
+              ];
             return (
               <tr key={scopeKey}>
                 <td className="border-2 border-[#5a6988] px-2.5 py-1.5 text-[#f4f4f4]">
