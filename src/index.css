@@ -213,21 +213,18 @@ svg#ph-map {
   shape-rendering: optimizeSpeed;
 }
 
-.zoom-layer {
-  will-change: transform;
-}
-
 .province {
   fill: var(--land-default);
   stroke: var(--land-stroke);
-  stroke-width: calc(1.3px * var(--inv-k, 1));
+  stroke-width: 1.3px;
+  vector-effect: non-scaling-stroke;
   cursor: pointer;
 }
 
 .province.is-hovered {
   fill: var(--land-hover);
   stroke: var(--px-white);
-  stroke-width: calc(1.9px * var(--inv-k, 1));
+  stroke-width: 1.9px;
 }
 
 .province.is-inactive {
@@ -279,20 +276,20 @@ svg#ph-map {
 .province.flash-wrong {
   fill: var(--px-red-hi) !important;
   stroke: var(--px-white) !important;
-  stroke-width: calc(2.4px * var(--inv-k, 1)) !important;
+  stroke-width: 2.4px !important;
 }
 
 .province.is-target-prompt {
   fill: var(--px-cyan);
   stroke: var(--px-white);
-  stroke-width: calc(2.2px * var(--inv-k, 1));
+  stroke-width: 2.2px;
   animation: pxTargetPulse 0.7s steps(2) infinite;
 }
 
 .province.is-revealed {
   fill: var(--px-red-hi);
   stroke: var(--px-white);
-  stroke-width: calc(2.4px * var(--inv-k, 1));
+  stroke-width: 2.4px;
   animation: pxBlink 0.35s steps(2) infinite;
 }
 

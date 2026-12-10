@@ -97,6 +97,8 @@ export const PhilippinePixelMap = React.forwardRef<
     const gDotsRef = useRef<d3.Selection<SVGGElement, unknown, null, undefined> | null>(null);
     const gMarkerRef = useRef<d3.Selection<SVGGElement, unknown, null, undefined> | null>(null);
     const sizeRef = useRef<{ width: number; height: number }>({ width: 1200, height: 800 });
+    const pendingZoomRef = useRef<{ targetK: number; expiresAt: number } | null>(null);
+    const lastDotScaleRef = useRef<number>(1);
     const [buildVersion, setBuildVersion] = useState(0);
 
     const [tooltip, setTooltip] = useState<TooltipData>({
@@ -167,11 +169,13 @@ export const PhilippinePixelMap = React.forwardRef<
 
       const { width, height } = sizeRef.current;
       const frame = getVisibleFrame(width, height);
+      pendingZoomRef.current = null;
 
       if (frame.isMobile && camKey === 'all') {
         d3.select(svgEl)
           .transition()
-          .duration(320)
+          .duration(180)
+          .ease(d3.easeCubicOut)
           .call(zoomBehavior.transform, d3.zoomIdentity);
         return;
       }
@@ -199,7 +203,8 @@ export const PhilippinePixelMap = React.forwardRef<
 
       d3.select(svgEl)
         .transition()
-        .duration(320)
+        .duration(180)
+        .ease(d3.easeCubicOut)
         .call(zoomBehavior.transform, d3.zoomIdentity.translate(tx, ty).scale(scale));
     };
 
@@ -212,6 +217,7 @@ export const PhilippinePixelMap = React.forwardRef<
       const targetFeatures = features.filter((f) => f._provinceId === provinceId);
       if (!targetFeatures.length) return;
 
+      pendingZoomRef.current = null;
       const { width, height } = sizeRef.current;
       const frame = getVisibleFrame(width, height);
       const availH = frame.isMobile ? Math.max(140, frame.bottom - frame.top) : height;
@@ -230,7 +236,8 @@ export const PhilippinePixelMap = React.forwardRef<
 
       d3.select(svgEl)
         .transition()
-        .duration(360)
+        .duration(200)
+        .ease(d3.easeCubicOut)
         .call(zoomBehavior.transform, d3.zoomIdentity.translate(tx, ty).scale(scale));
     };
 
@@ -243,6 +250,7 @@ export const PhilippinePixelMap = React.forwardRef<
       const pt = projection([lng, lat]);
       if (!pt) return;
 
+      pendingZoomRef.current = null;
       const { width, height } = sizeRef.current;
       const frame = getVisibleFrame(width, height);
       const scale = Math.max(1, Math.min(40, targetScale));
@@ -251,7 +259,8 @@ export const PhilippinePixelMap = React.forwardRef<
 
       d3.select(svgEl)
         .transition()
-        .duration(360)
+        .duration(200)
+        .ease(d3.easeCubicOut)
         .call(zoomBehavior.transform, d3.zoomIdentity.translate(tx, ty).scale(scale));
     };
 
@@ -260,11 +269,22 @@ export const PhilippinePixelMap = React.forwardRef<
       focusProvince,
       focusPoint,
       zoomBy: (factor: number) => {
-        if (!svgRef.current || !zoomRef.current) return;
-        d3.select(svgRef.current)
+        const svgEl = svgRef.current;
+        const zoomBehavior = zoomRef.current;
+        if (!svgEl || !zoomBehavior) return;
+        const now = performance.now();
+        const currentK = d3.zoomTransform(svgEl).k;
+        const baseK =
+          pendingZoomRef.current && now < pendingZoomRef.current.expiresAt
+            ? pendingZoomRef.current.targetK
+            : currentK;
+        const nextK = Math.max(1, Math.min(40, baseK * factor));
+        pendingZoomRef.current = { targetK: nextK, expiresAt: now + 150 };
+        d3.select(svgEl)
           .transition()
-          .duration(160)
-          .call(zoomRef.current.scaleBy, factor);
+          .duration(100)
+          .ease(d3.easeCubicOut)
+          .call(zoomBehavior.scaleTo, nextK);
       },
       flashWrong: (id: string) => {
         if (gMapRef.current) {
@@ -345,7 +365,6 @@ export const PhilippinePixelMap = React.forwardRef<
         pathGenRef.current = pathGenerator;
 
         const gRoot = svg.append('g').attr('class', 'zoom-layer');
-        gRoot.style('--inv-k', '1').style('--dot-scale', '1');
         gRootRef.current = gRoot;
 
         // Subtle pixel-stepped graticule grid
@@ -356,12 +375,20 @@ export const PhilippinePixelMap = React.forwardRef<
           .attr('fill', 'none')
           .attr('stroke', 'rgba(192, 203, 220, 0.08)')
           .attr('stroke-width', 1)
+          .attr('vector-effect', 'non-scaling-stroke')
           .attr('stroke-dasharray', '4 4')
           .style('pointer-events', 'none');
 
         const gMap = gRoot.append('g').attr('class', 'provinces-layer');
-        const gDots = gRoot.append('g').attr('class', 'dots-layer');
-        const gMarkers = gRoot.append('g').attr('class', 'markers-layer');
+        const gDots = gRoot
+          .append('g')
+          .attr('class', 'dots-layer')
+          .style('--dot-scale', '1');
+        const gMarkers = gRoot
+          .append('g')
+          .attr('class', 'markers-layer')
+          .style('--dot-scale', '1');
+        lastDotScaleRef.current = 1;
         gMapRef.current = gMap;
         gDotsRef.current = gDots;
         gMarkerRef.current = gMarkers;
@@ -440,11 +467,26 @@ export const PhilippinePixelMap = React.forwardRef<
           .zoom<SVGSVGElement, unknown>()
           .scaleExtent([1, 40])
           .clickDistance(10)
+          .wheelDelta((event: WheelEvent) => {
+            const modeScale =
+              event.deltaMode === 1 ? 0.11 : event.deltaMode ? 1.5 : 0.0044;
+            const ctrlBoost = event.ctrlKey ? 5 : 1;
+            const raw = -event.deltaY * modeScale * ctrlBoost;
+            return Math.max(-1.6, Math.min(1.6, raw));
+          })
           .on('zoom', (event) => {
-            const { k } = event.transform;
-            gRoot.attr('transform', event.transform.toString());
-            gRoot.style('--inv-k', String(1 / k));
-            gRoot.style('--dot-scale', String(Math.max(0.045, 1 / Math.pow(k, 0.84))));
+            const { x, y, k } = event.transform;
+            if (event.sourceEvent) {
+              pendingZoomRef.current = null;
+            }
+            gRoot.attr('transform', `translate(${x},${y}) scale(${k})`);
+            const dotScale = Math.max(0.045, 1 / Math.pow(k, 0.84));
+            if (Math.abs(dotScale - lastDotScaleRef.current) > 0.008) {
+              lastDotScaleRef.current = dotScale;
+              const dotScaleStr = dotScale.toFixed(3);
+              gDots.style('--dot-scale', dotScaleStr);
+              gMarkers.style('--dot-scale', dotScaleStr);
+            }
           });
 
         zoomRef.current = zoomBehavior;

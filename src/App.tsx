@@ -1784,7 +1784,7 @@ export default function App() {
         <div className="px-box p-1 md:p-1.5 flex flex-col gap-1 md:gap-1.5">
           <button
             type="button"
-            onClick={() => mapRef.current?.zoomBy(1.6)}
+            onClick={() => mapRef.current?.zoomBy(2.2)}
             className="px-btn !min-w-[38px] !px-2.5 !py-1.5"
             aria-label="Zoom in"
           >
@@ -1792,7 +1792,7 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => mapRef.current?.zoomBy(1 / 1.6)}
+            onClick={() => mapRef.current?.zoomBy(1 / 2.2)}
             className="px-btn !min-w-[38px] !px-2.5 !py-1.5"
             aria-label="Zoom out"
           >
