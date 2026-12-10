@@ -200,6 +200,12 @@ body,
 }
 
 /* Optimized GPU-friendly SVG Map Styling */
+#map-container,
+svg#ph-map {
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
 svg#ph-map {
   width: 100%;
   height: 100%;
@@ -441,5 +447,37 @@ svg#ph-map {
   .px-float-pop,
   .px-blink-record {
     animation: none !important;
+  }
+}
+
+@media (max-width: 767px) {
+  .px-box {
+    border-width: 2px;
+    box-shadow:
+      inset 0 0 0 2px var(--px-panel-2),
+      4px 4px 0 rgba(9, 10, 20, 0.85);
+  }
+
+  .px-btn {
+    min-height: 38px;
+    font-size: 9px;
+    padding: 7px 9px;
+  }
+
+  .px-select {
+    min-height: 40px;
+    font-size: 10px;
+  }
+
+  /* Prevent iOS Safari auto-zoom (>=16px) and fit longer city/province names cleanly */
+  .px-input {
+    font-family: "VT323", "Courier New", monospace;
+    font-size: 22px;
+    line-height: 1.1;
+    padding: 6px 10px;
+  }
+
+  .px-input::placeholder {
+    font-size: 18px;
   }
 }

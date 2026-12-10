@@ -2,10 +2,8 @@ import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as d3 from 'd3';
 import type { Feature, GeoJsonProperties, Geometry } from 'geojson';
 import {
-  PROVINCES,
   PROVINCE_BY_ID,
   type IslandGroup,
-  type ProvinceInfo,
   type ResultStatus,
 } from '../data/provinces';
 import { PixelCompass } from './PixelIcons';
@@ -13,26 +11,41 @@ import { PixelCompass } from './PixelIcons';
 export interface MapFeature extends Feature<Geometry, GeoJsonProperties> {
   _provinceId: string | null;
   _rawName: string;
+  _island: IslandGroup | null;
+}
+
+export interface MapDotItem {
+  id: string;
+  title: string;
+  line1: string;
+  line2?: string;
+  lng: number;
+  lat: number;
 }
 
 export interface PhilippinePixelMapHandle {
   zoomToIsland: (camKey: 'all' | IslandGroup) => void;
   focusProvince: (provinceId: string) => void;
+  focusPoint: (lng: number, lat: number, targetScale?: number) => void;
   zoomBy: (factor: number) => void;
   flashWrong: (provinceId: string) => void;
 }
 
 interface PhilippinePixelMapProps {
   features: MapFeature[];
+  dots: MapDotItem[];
   mode: 'quiz' | 'study';
   showDots: boolean;
+  hoverLinkProvince?: boolean;
   clickTarget: 'dot' | 'province' | 'none';
+  activeIsland?: 'all' | IslandGroup;
   activeProvinceIds: Set<string>;
+  activeDotIds?: Set<string>;
   provinceResults: Map<string, { status: ResultStatus; points: number }>;
   dotResults: Map<string, { status: ResultStatus; points: number }>;
   revealedTarget: { provinceId: string; kind: 'province' | 'dot' } | null;
   targetPromptHighlight: { provinceId: string; kind: 'province' | 'dot' } | null;
-  onDotClick: (provinceId: string, clientX: number, clientY: number) => void;
+  onDotClick: (id: string, clientX: number, clientY: number) => void;
   onLandClick: (
     provinceId: string | null,
     rawName: string,
@@ -55,10 +68,14 @@ export const PhilippinePixelMap = React.forwardRef<
   (
     {
       features,
+      dots,
       mode,
       showDots,
+      hoverLinkProvince = true,
       clickTarget,
+      activeIsland = 'all',
       activeProvinceIds,
+      activeDotIds,
       provinceResults,
       dotResults,
       revealedTarget,
@@ -80,6 +97,7 @@ export const PhilippinePixelMap = React.forwardRef<
     const gDotsRef = useRef<d3.Selection<SVGGElement, unknown, null, undefined> | null>(null);
     const gMarkerRef = useRef<d3.Selection<SVGGElement, unknown, null, undefined> | null>(null);
     const sizeRef = useRef<{ width: number; height: number }>({ width: 1200, height: 800 });
+    const [buildVersion, setBuildVersion] = useState(0);
 
     const [tooltip, setTooltip] = useState<TooltipData>({
       visible: false,
@@ -90,6 +108,7 @@ export const PhilippinePixelMap = React.forwardRef<
     const latestRef = useRef({
       mode,
       clickTarget,
+      hoverLinkProvince,
       provinceResults,
       dotResults,
       onDotClick,
@@ -98,10 +117,38 @@ export const PhilippinePixelMap = React.forwardRef<
     latestRef.current = {
       mode,
       clickTarget,
+      hoverLinkProvince,
       provinceResults,
       dotResults,
       onDotClick,
       onLandClick,
+    };
+
+    const canHover = () =>
+      typeof window !== 'undefined' &&
+      window.matchMedia('(hover: hover)').matches;
+
+    const getVisibleFrame = (width: number, height: number) => {
+      if (width >= 768) {
+        return {
+          isMobile: false,
+          top: 70,
+          bottom: height,
+          centerY: (height + 70) / 2,
+          pointCenterY: height / 2,
+        };
+      }
+      const vvHeight = window.visualViewport?.height ?? height;
+      const top = 210;
+      const bottom = Math.max(top + 120, Math.min(height, vvHeight) - 16);
+      const centerY = top + (bottom - top) / 2;
+      return {
+        isMobile: true,
+        top,
+        bottom,
+        centerY,
+        pointCenterY: centerY,
+      };
     };
 
     const positionTooltip = (clientX: number, clientY: number) => {
@@ -118,29 +165,37 @@ export const PhilippinePixelMap = React.forwardRef<
       const pathGen = pathGenRef.current;
       if (!svgEl || !zoomBehavior || !pathGen || !features.length) return;
 
+      const { width, height } = sizeRef.current;
+      const frame = getVisibleFrame(width, height);
+
+      if (frame.isMobile && camKey === 'all') {
+        d3.select(svgEl)
+          .transition()
+          .duration(320)
+          .call(zoomBehavior.transform, d3.zoomIdentity);
+        return;
+      }
+
       let targetFeatures = features;
       if (camKey !== 'all') {
-        targetFeatures = features.filter((f) => {
-          const p = f._provinceId ? PROVINCE_BY_ID.get(f._provinceId) : undefined;
-          return p?.island === camKey;
-        });
+        targetFeatures = features.filter((f) => f._island === camKey);
       }
       if (!targetFeatures.length) return;
 
-      const { width, height } = sizeRef.current;
       const fc = { type: 'FeatureCollection' as const, features: targetFeatures };
       const [[x0, y0], [x1, y1]] = pathGen.bounds(fc);
       const dx = x1 - x0;
       const dy = y1 - y0;
       const cx = (x0 + x1) / 2;
       const cy = (y0 + y1) / 2;
-      const padFactor = camKey === 'all' ? 0.88 : 0.74;
+      const padFactor = camKey === 'all' ? 0.88 : frame.isMobile ? 0.72 : 0.74;
+      const availH = frame.isMobile ? Math.max(160, frame.bottom - frame.top) : height;
       const scale = Math.max(
         1,
-        Math.min(12, padFactor / Math.max(dx / width, dy / height)),
+        Math.min(12, padFactor / Math.max(dx / width, dy / availH)),
       );
       const tx = width / 2 - scale * cx;
-      const ty = (height + 42) / 2 - scale * cy;
+      const ty = (frame.isMobile ? frame.centerY : (height + 42) / 2) - scale * cy;
 
       d3.select(svgEl)
         .transition()
@@ -158,15 +213,41 @@ export const PhilippinePixelMap = React.forwardRef<
       if (!targetFeatures.length) return;
 
       const { width, height } = sizeRef.current;
+      const frame = getVisibleFrame(width, height);
+      const availH = frame.isMobile ? Math.max(140, frame.bottom - frame.top) : height;
       const fc = { type: 'FeatureCollection' as const, features: targetFeatures };
       const [[x0, y0], [x1, y1]] = pathGen.bounds(fc);
       const dx = Math.max(24, x1 - x0);
       const dy = Math.max(24, y1 - y0);
       const cx = (x0 + x1) / 2;
       const cy = (y0 + y1) / 2;
-      const scale = Math.max(2.2, Math.min(6.5, 0.34 / Math.max(dx / width, dy / height)));
+      const scale = Math.max(
+        2.2,
+        Math.min(6.5, (frame.isMobile ? 0.38 : 0.34) / Math.max(dx / width, dy / availH)),
+      );
       const tx = width / 2 - scale * cx;
-      const ty = (height + 70) / 2 - scale * cy;
+      const ty = frame.centerY - scale * cy;
+
+      d3.select(svgEl)
+        .transition()
+        .duration(360)
+        .call(zoomBehavior.transform, d3.zoomIdentity.translate(tx, ty).scale(scale));
+    };
+
+    const focusPoint = (lng: number, lat: number, targetScale = 10) => {
+      const svgEl = svgRef.current;
+      const zoomBehavior = zoomRef.current;
+      const projection = projectionRef.current;
+      if (!svgEl || !zoomBehavior || !projection) return;
+
+      const pt = projection([lng, lat]);
+      if (!pt) return;
+
+      const { width, height } = sizeRef.current;
+      const frame = getVisibleFrame(width, height);
+      const scale = Math.max(1, Math.min(40, targetScale));
+      const tx = width / 2 - scale * pt[0];
+      const ty = frame.pointCenterY - scale * pt[1];
 
       d3.select(svgEl)
         .transition()
@@ -177,6 +258,7 @@ export const PhilippinePixelMap = React.forwardRef<
     useImperativeHandle(ref, () => ({
       zoomToIsland,
       focusProvince,
+      focusPoint,
       zoomBy: (factor: number) => {
         if (!svgRef.current || !zoomRef.current) return;
         d3.select(svgRef.current)
@@ -184,17 +266,17 @@ export const PhilippinePixelMap = React.forwardRef<
           .duration(160)
           .call(zoomRef.current.scaleBy, factor);
       },
-      flashWrong: (provinceId: string) => {
+      flashWrong: (id: string) => {
         if (gMapRef.current) {
           const provSel = gMapRef.current.selectAll<SVGPathElement, MapFeature>(
-            `path.province[data-province="${CSS.escape(provinceId)}"]`,
+            `path.province[data-province="${CSS.escape(id)}"]`,
           );
           provSel.classed('flash-wrong', true);
           setTimeout(() => provSel.classed('flash-wrong', false), 260);
         }
         if (gDotsRef.current) {
-          const dotSel = gDotsRef.current.selectAll<SVGGElement, ProvinceInfo>(
-            `g.capital-dot-group[data-province="${CSS.escape(provinceId)}"]`,
+          const dotSel = gDotsRef.current.selectAll<SVGGElement, MapDotItem>(
+            `g.capital-dot-group[data-province="${CSS.escape(id)}"]`,
           );
           dotSel.classed('flash-wrong', true);
           setTimeout(() => dotSel.classed('flash-wrong', false), 260);
@@ -242,13 +324,19 @@ export const PhilippinePixelMap = React.forwardRef<
           .style('pointer-events', 'none');
 
         const fc = { type: 'FeatureCollection' as const, features };
+        const isMobile = width < 768;
         const projection = d3
           .geoMercator()
           .fitExtent(
-            [
-              [36, 98],
-              [width - 36, height - 34],
-            ],
+            isMobile
+              ? [
+                  [18, 215],
+                  [width - 18, height - 48],
+                ]
+              : [
+                  [36, 98],
+                  [width - 36, height - 34],
+                ],
             fc,
           );
         const pathGenerator = d3.geoPath().projection(projection);
@@ -288,6 +376,7 @@ export const PhilippinePixelMap = React.forwardRef<
           .attr('data-province', (d) => d._provinceId || '')
           .attr('d', (d) => pathGenerator(d) || '')
           .on('mouseenter', (event: MouseEvent, d) => {
+            if (!canHover()) return;
             if (d._provinceId) {
               gMap
                 .selectAll(`path.province[data-province="${CSS.escape(d._provinceId)}"]`)
@@ -325,6 +414,7 @@ export const PhilippinePixelMap = React.forwardRef<
             }
           })
           .on('mousemove', (event: MouseEvent) => {
+            if (!canHover()) return;
             positionTooltip(event.clientX, event.clientY);
           })
           .on('mouseleave', (_event, d) => {
@@ -337,6 +427,7 @@ export const PhilippinePixelMap = React.forwardRef<
           })
           .on('click', (event: MouseEvent, d) => {
             if (event.defaultPrevented) return;
+            setTooltip((prev) => (prev.visible ? { ...prev, visible: false } : prev));
             latestRef.current.onLandClick(
               d._provinceId,
               d._rawName,
@@ -345,127 +436,159 @@ export const PhilippinePixelMap = React.forwardRef<
             );
           });
 
-        // Render Capital City Dots at projected [lng, lat]
-        const dotGroups = gDots
-          .selectAll<SVGGElement, ProvinceInfo>('g.capital-dot-group')
-          .data(PROVINCES, (p) => p.id)
-          .enter()
-          .append('g')
-          .attr('class', 'capital-dot-group')
-          .attr('data-province', (p) => p.id)
-          .attr('transform', (p) => {
-            const pt = projection([p.lng, p.lat]);
-            return pt ? `translate(${pt[0]}, ${pt[1]})` : 'translate(-999,-999)';
-          })
-          .on('mouseenter', (event: MouseEvent, p) => {
-            gMap
-              .selectAll(`path.province[data-province="${CSS.escape(p.id)}"]`)
-              .classed('is-hovered', true);
-            gDots
-              .selectAll(`g.capital-dot-group[data-province="${CSS.escape(p.id)}"]`)
-              .classed('is-hovered', true);
-
-            const {
-              mode: curMode,
-              provinceResults: curProvResults,
-              dotResults: curDotResults,
-            } = latestRef.current;
-            if (curMode === 'study' || curDotResults.has(p.id)) {
-              const canShowProvince =
-                curMode === 'study' || curProvResults.has(p.id);
-              setTooltip({
-                visible: true,
-                title: p.capital.toUpperCase(),
-                line1: canShowProvince
-                  ? `Province: ${p.id}${p.note ? ` (${p.note})` : ''}`
-                  : p.region,
-                line2: canShowProvince ? p.region : undefined,
-              });
-              requestAnimationFrame(() => positionTooltip(event.clientX, event.clientY));
-            }
-          })
-          .on('mousemove', (event: MouseEvent) => {
-            positionTooltip(event.clientX, event.clientY);
-          })
-          .on('mouseleave', (_event, p) => {
-            gMap
-              .selectAll(`path.province[data-province="${CSS.escape(p.id)}"]`)
-              .classed('is-hovered', false);
-            gDots
-              .selectAll(`g.capital-dot-group[data-province="${CSS.escape(p.id)}"]`)
-              .classed('is-hovered', false);
-            setTooltip((prev) => (prev.visible ? { ...prev, visible: false } : prev));
-          })
-          .on('click', (event: MouseEvent, p) => {
-            if (event.defaultPrevented) return;
-            event.stopPropagation();
-            if (latestRef.current.clickTarget === 'province') {
-              latestRef.current.onLandClick(
-                p.id,
-                p.id,
-                event.clientX,
-                event.clientY,
-              );
-            } else {
-              latestRef.current.onDotClick(p.id, event.clientX, event.clientY);
-            }
-          });
-
-        const dotScalers = dotGroups.append('g').attr('class', 'capital-dot-scaler');
-
-        dotScalers
-          .append('rect')
-          .attr('x', -9)
-          .attr('y', -9)
-          .attr('width', 18)
-          .attr('height', 18)
-          .attr('fill', 'transparent');
-
-        dotScalers
-          .append('rect')
-          .attr('x', -4)
-          .attr('y', -4)
-          .attr('width', 8)
-          .attr('height', 8)
-          .attr('fill', '#0f0e17');
-
-        dotScalers
-          .append('rect')
-          .attr('class', 'capital-dot-core')
-          .attr('x', -3)
-          .attr('y', -3)
-          .attr('width', 6)
-          .attr('height', 6);
-
-        dotScalers
-          .append('rect')
-          .attr('class', 'capital-dot-shine')
-          .attr('x', -2)
-          .attr('y', -2)
-          .attr('width', 2)
-          .attr('height', 2);
-
         const zoomBehavior = d3
           .zoom<SVGSVGElement, unknown>()
-          .scaleExtent([1, 18])
-          .clickDistance(6)
+          .scaleExtent([1, 40])
+          .clickDistance(10)
           .on('zoom', (event) => {
             const { k } = event.transform;
             gRoot.attr('transform', event.transform.toString());
             gRoot.style('--inv-k', String(1 / k));
-            gRoot.style('--dot-scale', String(1 / Math.pow(k, 0.72)));
+            gRoot.style('--dot-scale', String(Math.max(0.045, 1 / Math.pow(k, 0.84))));
           });
 
         zoomRef.current = zoomBehavior;
         svg.call(zoomBehavior).on('dblclick.zoom', null);
+        setBuildVersion((v) => v + 1);
       };
 
       buildMap();
 
-      const handleResize = () => buildMap();
+      const handleResize = () => {
+        const container = containerRef.current;
+        if (!container) return;
+        const nextW = container.clientWidth || 1200;
+        const nextH = container.clientHeight || 800;
+        const isInputActive = document.activeElement?.tagName === 'INPUT';
+        if (isInputActive && Math.abs(nextW - sizeRef.current.width) < 4) {
+          return;
+        }
+        if (
+          Math.abs(nextW - sizeRef.current.width) < 2 &&
+          Math.abs(nextH - sizeRef.current.height) < 2
+        ) {
+          return;
+        }
+        buildMap();
+      };
       window.addEventListener('resize', handleResize);
       return () => window.removeEventListener('resize', handleResize);
     }, [features]);
+
+    // Render / swap dot items (82 capitals or 33 HUCs) without rebuilding polygons
+    useEffect(() => {
+      const gMap = gMapRef.current;
+      const gDots = gDotsRef.current;
+      const projection = projectionRef.current;
+      if (!gMap || !gDots || !projection) return;
+
+      gDots.selectAll('*').remove();
+
+      const dotGroups = gDots
+        .selectAll<SVGGElement, MapDotItem>('g.capital-dot-group')
+        .data(dots, (d) => d.id)
+        .enter()
+        .append('g')
+        .attr('class', 'capital-dot-group')
+        .attr('data-province', (d) => d.id)
+        .attr('transform', (d) => {
+          const pt = projection([d.lng, d.lat]);
+          return pt ? `translate(${pt[0]}, ${pt[1]})` : 'translate(-999,-999)';
+        })
+        .on('mouseenter', (event: MouseEvent, d) => {
+          if (!canHover()) return;
+          if (latestRef.current.hoverLinkProvince) {
+            gMap
+              .selectAll(`path.province[data-province="${CSS.escape(d.id)}"]`)
+              .classed('is-hovered', true);
+          }
+          gDots
+            .selectAll(`g.capital-dot-group[data-province="${CSS.escape(d.id)}"]`)
+            .classed('is-hovered', true);
+
+          const {
+            mode: curMode,
+            hoverLinkProvince: linkProv,
+            provinceResults: curProvResults,
+            dotResults: curDotResults,
+          } = latestRef.current;
+          if (curMode === 'study' || curDotResults.has(d.id)) {
+            const showProvContext =
+              curMode === 'study' || !linkProv || curProvResults.has(d.id);
+            setTooltip({
+              visible: true,
+              title: d.title,
+              line1: showProvContext ? d.line1 : d.line2 || '',
+              line2: showProvContext ? d.line2 : undefined,
+            });
+            requestAnimationFrame(() => positionTooltip(event.clientX, event.clientY));
+          }
+        })
+        .on('mousemove', (event: MouseEvent) => {
+          if (!canHover()) return;
+          positionTooltip(event.clientX, event.clientY);
+        })
+        .on('mouseleave', (_event, d) => {
+          if (latestRef.current.hoverLinkProvince) {
+            gMap
+              .selectAll(`path.province[data-province="${CSS.escape(d.id)}"]`)
+              .classed('is-hovered', false);
+          }
+          gDots
+            .selectAll(`g.capital-dot-group[data-province="${CSS.escape(d.id)}"]`)
+            .classed('is-hovered', false);
+          setTooltip((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+        })
+        .on('click', (event: MouseEvent, d) => {
+          if (event.defaultPrevented) return;
+          event.stopPropagation();
+          setTooltip((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+          if (latestRef.current.clickTarget === 'province') {
+            latestRef.current.onLandClick(
+              d.id,
+              d.id,
+              event.clientX,
+              event.clientY,
+            );
+          } else {
+            latestRef.current.onDotClick(d.id, event.clientX, event.clientY);
+          }
+        });
+
+      const dotScalers = dotGroups.append('g').attr('class', 'capital-dot-scaler');
+
+      dotScalers
+        .append('rect')
+        .attr('x', -13)
+        .attr('y', -13)
+        .attr('width', 26)
+        .attr('height', 26)
+        .attr('fill', 'transparent');
+
+      dotScalers
+        .append('rect')
+        .attr('x', -4)
+        .attr('y', -4)
+        .attr('width', 8)
+        .attr('height', 8)
+        .attr('fill', '#0f0e17');
+
+      dotScalers
+        .append('rect')
+        .attr('class', 'capital-dot-core')
+        .attr('x', -3)
+        .attr('y', -3)
+        .attr('width', 6)
+        .attr('height', 6);
+
+      dotScalers
+        .append('rect')
+        .attr('class', 'capital-dot-shine')
+        .attr('x', -2)
+        .attr('y', -2)
+        .attr('width', 2)
+        .attr('height', 2);
+    }, [dots, buildVersion]);
 
     // Sync province/dot state classes, dot visibility, target highlight, and reveal reticle
     useEffect(() => {
@@ -474,6 +597,8 @@ export const PhilippinePixelMap = React.forwardRef<
       const gMarkers = gMarkerRef.current;
       const projection = projectionRef.current;
       if (!gMap || !gDots || !gMarkers || !projection) return;
+
+      const resolvedActiveDots = activeDotIds ?? activeProvinceIds;
 
       gMap
         .selectAll<SVGPathElement, MapFeature>('path.province')
@@ -499,39 +624,44 @@ export const PhilippinePixelMap = React.forwardRef<
                 targetPromptHighlight.provinceId === d._provinceId,
             ),
         )
-        .classed('is-inactive', (d) => Boolean(d._provinceId && !activeProvinceIds.has(d._provinceId)));
+        .classed('is-inactive', (d) => {
+          if (d._provinceId) {
+            return !activeProvinceIds.has(d._provinceId);
+          }
+          return Boolean(activeIsland !== 'all' && d._island && d._island !== activeIsland);
+        });
 
       gDots.style('display', showDots ? 'inline' : 'none');
 
       gDots
-        .selectAll<SVGGElement, ProvinceInfo>('g.capital-dot-group')
-        .classed('status-try1', (p) => dotResults.get(p.id)?.status === 'try1')
-        .classed('status-try2', (p) => dotResults.get(p.id)?.status === 'try2')
-        .classed('status-try3', (p) => dotResults.get(p.id)?.status === 'try3')
-        .classed('status-missed', (p) => dotResults.get(p.id)?.status === 'missed')
+        .selectAll<SVGGElement, MapDotItem>('g.capital-dot-group')
+        .classed('status-try1', (d) => dotResults.get(d.id)?.status === 'try1')
+        .classed('status-try2', (d) => dotResults.get(d.id)?.status === 'try2')
+        .classed('status-try3', (d) => dotResults.get(d.id)?.status === 'try3')
+        .classed('status-missed', (d) => dotResults.get(d.id)?.status === 'missed')
         .classed(
           'is-revealed',
-          (p) =>
+          (d) =>
             revealedTarget?.kind === 'dot' &&
-            revealedTarget.provinceId === p.id,
+            revealedTarget.provinceId === d.id,
         )
         .classed(
           'is-target-prompt',
-          (p) =>
+          (d) =>
             targetPromptHighlight?.kind === 'dot' &&
-            targetPromptHighlight.provinceId === p.id,
+            targetPromptHighlight.provinceId === d.id,
         )
-        .classed('is-inactive', (p) => !activeProvinceIds.has(p.id));
+        .classed('is-inactive', (d) => !resolvedActiveDots.has(d.id));
 
       gMarkers.selectAll('*').remove();
 
-      const reticleProvinceId =
+      const reticleDotId =
         (revealedTarget?.kind === 'dot' ? revealedTarget.provinceId : null) ??
         (targetPromptHighlight?.kind === 'dot' ? targetPromptHighlight.provinceId : null);
 
-      if (reticleProvinceId) {
-        const prov = PROVINCE_BY_ID.get(reticleProvinceId);
-        const pt = prov ? projection([prov.lng, prov.lat]) : null;
+      if (reticleDotId) {
+        const dotItem = dots.find((d) => d.id === reticleDotId);
+        const pt = dotItem ? projection([dotItem.lng, dotItem.lat]) : null;
         if (pt) {
           const wrap = gMarkers
             .append('g')
@@ -563,9 +693,13 @@ export const PhilippinePixelMap = React.forwardRef<
       }
     }, [
       features,
+      dots,
+      buildVersion,
       mode,
       showDots,
+      activeIsland,
       activeProvinceIds,
+      activeDotIds,
       provinceResults,
       dotResults,
       revealedTarget,

@@ -6,6 +6,7 @@ interface TimerDisplayProps {
   startTimeMs: number | null;
   finalMs: number;
   inactive?: boolean;
+  className?: string;
 }
 
 export const TimerDisplay: React.FC<TimerDisplayProps> = ({
@@ -13,6 +14,7 @@ export const TimerDisplay: React.FC<TimerDisplayProps> = ({
   startTimeMs,
   finalMs,
   inactive = false,
+  className = 'text-[13px]',
 }) => {
   const spanRef = useRef<HTMLSpanElement | null>(null);
 
@@ -39,7 +41,7 @@ export const TimerDisplay: React.FC<TimerDisplayProps> = ({
   return (
     <span
       ref={spanRef}
-      className="font-pixel-display text-[13px] text-[#73eff7] tabular-nums"
+      className={`font-pixel-display text-[#73eff7] tabular-nums ${className}`}
     >
       {inactive ? '--:--.-' : formatMs(finalMs)}
     </span>

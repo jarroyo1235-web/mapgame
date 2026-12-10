@@ -4,6 +4,8 @@ import type { Topology } from 'topojson-specification';
 import type { FeatureCollection } from 'geojson';
 import phRegionsTopo from './data/ph-regions-topo.json';
 import {
+  HUCS,
+  HUC_BY_ID,
   MAX_TRIES,
   PROVINCES,
   PROVINCE_BY_ID,
@@ -14,13 +16,16 @@ import {
   calculateQuestionPoints,
   clearRecords,
   formatMs,
+  getScopeLabel,
   isTypedAnswerMatch,
+  isTypedHucMatch,
   loadRecords,
   makeRecordKey,
   resolveFeatureProvinceId,
   saveRecords,
   type GameVariation,
   type GeoFeatureProperties,
+  type HucInfo,
   type InputMethod,
   type IslandGroup,
   type ProvinceInfo,
@@ -30,24 +35,37 @@ import {
 } from './data/provinces';
 import {
   PhilippinePixelMap,
+  type MapDotItem,
   type MapFeature,
   type PhilippinePixelMapHandle,
 } from './components/PhilippinePixelMap';
-import { RecordsModal, SummaryModal } from './components/Modals';
+import {
+  MobileMenuModal,
+  RecordsModal,
+  SummaryModal,
+  type SummaryReviewItem,
+} from './components/Modals';
 import { TimerDisplay } from './components/TimerDisplay';
 import { PixelHeart, PixelSunMark } from './components/PixelIcons';
 import { play8BitSfx } from './utils/sound';
 
-type AskKind =
+type ProvinceAskKind =
   | 'find-capital-dot'
   | 'find-province'
   | 'capital-to-province'
   | 'province-to-capital';
 
-interface QuizQuestion {
-  province: ProvinceInfo;
-  askKind: AskKind;
-}
+type QuizQuestion =
+  | {
+      kind: 'province-quiz';
+      province: ProvinceInfo;
+      askKind: ProvinceAskKind;
+    }
+  | {
+      kind: 'huc-quiz';
+      huc: HucInfo;
+      askKind: 'find-huc';
+    };
 
 interface ScorePopup {
   id: number;
@@ -80,49 +98,85 @@ function buildLocalFeatures(): MapFeature[] {
     const geo = topojson.feature(topo, topo.objects[objKey]) as unknown as FeatureCollection;
     for (const feat of geo.features) {
       const props = (feat.properties || {}) as GeoFeatureProperties;
+      const provinceId = resolveFeatureProvinceId(props);
+      const rawName = props.adm2_en || props.ADM2_EN || props.name || 'Unknown';
+      let island: IslandGroup | null = provinceId
+        ? (PROVINCE_BY_ID.get(provinceId)?.island ?? null)
+        : null;
+      if (!island) {
+        if (rawName.includes('NCR')) {
+          island = 'luzon';
+        } else if (
+          rawName.includes('Isabela') ||
+          rawName.includes('Special Geographic Area')
+        ) {
+          island = 'mindanao';
+        }
+      }
       flat.push({
         ...feat,
-        _provinceId: resolveFeatureProvinceId(props),
-        _rawName: props.adm2_en || props.ADM2_EN || props.name || 'Unknown',
+        _provinceId: provinceId,
+        _rawName: rawName,
+        _island: island,
       });
     }
   }
   return flat;
 }
 
-function getQuestionTargetKind(askKind: AskKind): 'province' | 'dot' {
-  return askKind === 'find-province' || askKind === 'capital-to-province'
+function getQuestionTargetId(question: QuizQuestion): string {
+  return question.kind === 'huc-quiz' ? question.huc.id : question.province.id;
+}
+
+function getQuestionTargetKind(question: QuizQuestion): 'province' | 'dot' {
+  if (question.kind === 'huc-quiz') return 'dot';
+  return question.askKind === 'find-province' ||
+    question.askKind === 'capital-to-province'
     ? 'province'
     : 'dot';
 }
 
-function makeQuestionResultKey(provinceId: string, kind: 'province' | 'dot'): string {
-  return `${kind}__${provinceId}`;
+function getHucFocusScale(huc: HucInfo): number {
+  if (huc.area.startsWith('NCR')) return 24;
+  if (huc.area === 'Cebu' || huc.area === 'Cebu (Mactan)') return 18;
+  return 8;
 }
 
-function buildQuestions(
+function makeQuestionResultKey(targetId: string, kind: 'province' | 'dot'): string {
+  return `${kind}__${targetId}`;
+}
+
+function buildProvinceQuestions(
   pool: ProvinceInfo[],
-  variation: Exclude<GameVariation, 'study'>,
+  variation: Exclude<GameVariation, 'study' | 'hucs'>,
 ): QuizQuestion[] {
   if (variation === 'mixed-map') {
     const both: QuizQuestion[] = [];
     for (const province of pool) {
-      both.push({ province, askKind: 'find-province' });
-      both.push({ province, askKind: 'find-capital-dot' });
+      both.push({ kind: 'province-quiz', province, askKind: 'find-province' });
+      both.push({ kind: 'province-quiz', province, askKind: 'find-capital-dot' });
     }
     return shuffle(both);
   }
 
   const shuffled = shuffle(pool);
   return shuffled.map((province, index) => {
-    let askKind: AskKind = 'find-capital-dot';
+    let askKind: ProvinceAskKind = 'find-capital-dot';
     if (variation === 'provinces') {
       askKind = 'find-province';
     } else if (variation === 'pairs') {
       askKind = index % 2 === 0 ? 'capital-to-province' : 'province-to-capital';
     }
-    return { province, askKind };
+    return { kind: 'province-quiz', province, askKind };
   });
+}
+
+function buildHucQuestions(pool: HucInfo[]): QuizQuestion[] {
+  return shuffle(pool).map((huc) => ({
+    kind: 'huc-quiz',
+    huc,
+    askKind: 'find-huc',
+  }));
 }
 
 export default function App() {
@@ -141,6 +195,7 @@ export default function App() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [records, setRecords] = useState<RecordsMap>(() => loadRecords());
   const [showRecords, setShowRecords] = useState(false);
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
 
   // Active round state
   const [isCustomRetry, setIsCustomRetry] = useState(false);
@@ -184,7 +239,11 @@ export default function App() {
     const provMap = new Map<string, { status: ResultStatus; points: number }>();
     const dotMap = new Map<string, { status: ResultStatus; points: number }>();
     for (const { question, status, points } of questionResults.values()) {
-      const kind = getQuestionTargetKind(question.askKind);
+      if (question.kind === 'huc-quiz') {
+        dotMap.set(question.huc.id, { status, points });
+        continue;
+      }
+      const kind = getQuestionTargetKind(question);
       if (variation === 'mixed-map') {
         if (kind === 'province') {
           provMap.set(question.province.id, { status, points });
@@ -215,8 +274,33 @@ export default function App() {
     [dotResults, hardMode, roundEnded],
   );
 
+  const dots = useMemo<MapDotItem[]>(() => {
+    if (variation === 'hucs') {
+      return HUCS.map((h) => ({
+        id: h.id,
+        title: h.id.toUpperCase(),
+        line1: `${h.area} · ${h.region}`,
+        lng: h.lng,
+        lat: h.lat,
+      }));
+    }
+    return PROVINCES.map((p) => ({
+      id: p.id,
+      title: p.capital.toUpperCase(),
+      line1: `Province: ${p.id}${p.note ? ` (${p.note})` : ''}`,
+      line2: p.region,
+      lng: p.lng,
+      lat: p.lat,
+    }));
+  }, [variation]);
+
+  const activeIsland: 'all' | IslandGroup =
+    scope === 'luzon' || scope === 'visayas' || scope === 'mindanao'
+      ? scope
+      : 'all';
+
   const activeProvinceIds = useMemo(() => {
-    if (variation === 'study') {
+    if (variation === 'study' || variation === 'hucs') {
       if (scope === 'luzon' || scope === 'visayas' || scope === 'mindanao') {
         return new Set(PROVINCES.filter((p) => p.island === scope).map((p) => p.id));
       }
@@ -225,8 +309,30 @@ export default function App() {
     if (queue.length === 0) {
       return new Set(PROVINCES.map((p) => p.id));
     }
-    return new Set(queue.map((q) => q.province.id));
+    return new Set(
+      queue
+        .filter(
+          (q): q is Extract<QuizQuestion, { kind: 'province-quiz' }> =>
+            q.kind === 'province-quiz',
+        )
+        .map((q) => q.province.id),
+    );
   }, [queue, scope, variation]);
+
+  const activeDotIds = useMemo(() => {
+    if (variation !== 'hucs') return undefined;
+    if (queue.length === 0) {
+      return new Set(HUCS.map((h) => h.id));
+    }
+    return new Set(
+      queue
+        .filter(
+          (q): q is Extract<QuizQuestion, { kind: 'huc-quiz' }> =>
+            q.kind === 'huc-quiz',
+        )
+        .map((q) => q.huc.id),
+    );
+  }, [queue, variation]);
 
   const showToastMsg = useCallback(
     (message: string, variant: ToastState['variant'] = 'info') => {
@@ -253,6 +359,26 @@ export default function App() {
     return [...PROVINCES];
   }, []);
 
+  const getScopedHucs = useCallback((targetScope: QuizScope): HucInfo[] => {
+    if (targetScope === 'luzon') return HUCS.filter((h) => h.island === 'luzon');
+    if (targetScope === 'visayas') return HUCS.filter((h) => h.island === 'visayas');
+    if (targetScope === 'mindanao') return HUCS.filter((h) => h.island === 'mindanao');
+    if (targetScope === 'quick15') return shuffle(HUCS).slice(0, 15);
+    return [...HUCS];
+  }, []);
+
+  const focusQuestionTarget = useCallback((question: QuizQuestion) => {
+    if (question.kind === 'huc-quiz') {
+      mapRef.current?.focusPoint(
+        question.huc.lng,
+        question.huc.lat,
+        getHucFocusScale(question.huc),
+      );
+    } else {
+      mapRef.current?.focusProvince(question.province.id);
+    }
+  }, []);
+
   const startRound = useCallback(
     (
       nextScope: QuizScope = scope,
@@ -266,13 +392,17 @@ export default function App() {
         autoAdvanceRef.current = null;
       }
 
-      const pool = customPool ? [...customPool] : getScopedProvinces(nextScope);
       const nextQueue =
         nextVariation === 'study'
           ? []
           : customQuestions
             ? shuffle(customQuestions)
-            : buildQuestions(pool, nextVariation);
+            : nextVariation === 'hucs'
+              ? buildHucQuestions(getScopedHucs(nextScope))
+              : buildProvinceQuestions(
+                  customPool ? [...customPool] : getScopedProvinces(nextScope),
+                  nextVariation,
+                );
 
       setIsCustomRetry(Boolean(customPool || customQuestions));
       setQueue(nextQueue);
@@ -316,13 +446,20 @@ export default function App() {
           nextVariation !== 'pairs' &&
           nextQueue[0]
         ) {
-          mapRef.current?.focusProvince(nextQueue[0].province.id);
+          focusQuestionTarget(nextQueue[0]);
         } else {
           mapRef.current?.zoomToIsland(camTarget);
         }
       }, 40);
     },
-    [getScopedProvinces, inputMethod, scope, variation],
+    [
+      focusQuestionTarget,
+      getScopedHucs,
+      getScopedProvinces,
+      inputMethod,
+      scope,
+      variation,
+    ],
   );
 
   // Cleanup timers on unmount & start initial round
@@ -352,11 +489,19 @@ export default function App() {
       currentQuestion
     ) {
       if (variation !== 'pairs') {
-        mapRef.current?.focusProvince(currentQuestion.province.id);
+        focusQuestionTarget(currentQuestion);
       }
       window.setTimeout(() => inputRef.current?.focus(), 30);
     }
-  }, [awaitingNext, currentIndex, currentQuestion, inputMethod, roundEnded, variation]);
+  }, [
+    awaitingNext,
+    currentIndex,
+    currentQuestion,
+    focusQuestionTarget,
+    inputMethod,
+    roundEnded,
+    variation,
+  ]);
 
   const finishRound = useCallback(
     (finalScore: number) => {
@@ -441,14 +586,14 @@ export default function App() {
 
   const revealAnswerAndPause = useCallback(
     (question: QuizQuestion) => {
-      const target = question.province;
-      const targetKind = getQuestionTargetKind(question.askKind);
+      const targetId = getQuestionTargetId(question);
+      const targetKind = getQuestionTargetKind(question);
       setAwaitingNext(true);
-      setRevealedTarget({ provinceId: target.id, kind: targetKind });
+      setRevealedTarget({ provinceId: targetId, kind: targetKind });
       setStreak(0);
       setQuestionResults((prev) => {
         const next = new Map(prev);
-        next.set(makeQuestionResultKey(target.id, targetKind), {
+        next.set(makeQuestionResultKey(targetId, targetKind), {
           question,
           status: 'missed',
           points: 0,
@@ -457,12 +602,17 @@ export default function App() {
       });
       play8BitSfx('fail', soundEnabled);
 
-      const revealMsg =
-        variation === 'mixed-map'
-          ? targetKind === 'province'
-            ? `0 pts — That province is ${target.id}.`
-            : `0 pts — That dot is ${target.capital}.`
-          : `0 pts — ${target.capital} is the capital of ${target.id}.`;
+      let revealMsg: string;
+      if (question.kind === 'huc-quiz') {
+        revealMsg = `0 pts — That HUC is ${question.huc.id} (${question.huc.area}).`;
+      } else if (variation === 'mixed-map') {
+        revealMsg =
+          targetKind === 'province'
+            ? `0 pts — That province is ${question.province.id}.`
+            : `0 pts — That dot is ${question.province.capital}.`;
+      } else {
+        revealMsg = `0 pts — ${question.province.capital} is the capital of ${question.province.id}.`;
+      }
       showToastMsg(revealMsg, 'bad');
 
       if (autoAdvanceRef.current) window.clearTimeout(autoAdvanceRef.current);
@@ -475,8 +625,8 @@ export default function App() {
 
   const recordCorrectAnswer = useCallback(
     (question: QuizQuestion, popupX: number, popupY: number) => {
-      const target = question.province;
-      const targetKind = getQuestionTargetKind(question.askKind);
+      const targetId = getQuestionTargetId(question);
+      const targetKind = getQuestionTargetKind(question);
       const tryIndex = wrongCount;
       const basePts = calculateQuestionPoints(tryIndex, hintUsed);
       const status: ResultStatus =
@@ -503,12 +653,18 @@ export default function App() {
         setFirstTryCount((c) => c + 1);
       }
 
-      const answerLabel =
-        variation === 'mixed-map'
-          ? targetKind === 'province'
-            ? target.id
-            : target.capital
-          : `${target.capital} · ${target.id}`;
+      let answerLabel: string;
+      if (question.kind === 'huc-quiz') {
+        answerLabel = `${question.huc.id} (${question.huc.area})`;
+      } else if (variation === 'mixed-map') {
+        answerLabel =
+          targetKind === 'province'
+            ? question.province.id
+            : question.province.capital;
+      } else {
+        answerLabel = `${question.province.capital} · ${question.province.id}`;
+      }
+
       const hintSuffix = hintUsed ? ', hint -50%' : '';
       if (hitStreakBonus) {
         play8BitSfx('bonus', soundEnabled);
@@ -540,7 +696,7 @@ export default function App() {
 
       setQuestionResults((prev) => {
         const next = new Map(prev);
-        next.set(makeQuestionResultKey(target.id, targetKind), {
+        next.set(makeQuestionResultKey(targetId, targetKind), {
           question,
           status,
           points: totalEarned,
@@ -599,6 +755,7 @@ export default function App() {
     if (variation === 'study' || inputMethod === 'type' || !currentQuestion) {
       return variation === 'study' ? 'dot' : 'none';
     }
+    if (currentQuestion.kind === 'huc-quiz') return 'dot';
     return currentQuestion.askKind === 'find-province' ||
       currentQuestion.askKind === 'capital-to-province'
       ? 'province'
@@ -621,6 +778,12 @@ export default function App() {
     ) {
       return null;
     }
+    if (currentQuestion.kind === 'huc-quiz') {
+      return {
+        provinceId: currentQuestion.huc.id,
+        kind: 'dot' as const,
+      };
+    }
     return {
       provinceId: currentQuestion.province.id,
       kind:
@@ -631,8 +794,40 @@ export default function App() {
   }, [awaitingNext, currentQuestion, inputMethod, roundEnded, variation]);
 
   const handleDotClick = useCallback(
-    (provinceId: string, clientX: number, clientY: number) => {
-      const clickedProv = PROVINCE_BY_ID.get(provinceId);
+    (dotId: string, clientX: number, clientY: number) => {
+      if (variation === 'hucs') {
+        const clickedHuc = HUC_BY_ID.get(dotId);
+        if (!clickedHuc) return;
+        if (roundEnded || !currentQuestion || currentQuestion.kind !== 'huc-quiz') {
+          return;
+        }
+        if (awaitingNext) {
+          proceedNext();
+          return;
+        }
+        if (inputMethod === 'type') {
+          showToastMsg('Type your answer in the box above!', 'info');
+          return;
+        }
+        if (!hardMode && dotResults.has(dotId)) {
+          showToastMsg(`Already found: ${clickedHuc.id}`, 'info');
+          return;
+        }
+        if (dotId === currentQuestion.huc.id) {
+          recordCorrectAnswer(currentQuestion, clientX, clientY);
+        } else {
+          recordWrongGuess(
+            currentQuestion,
+            clientX,
+            clientY,
+            `Nope! That dot is ${clickedHuc.id}.`,
+            dotId,
+          );
+        }
+        return;
+      }
+
+      const clickedProv = PROVINCE_BY_ID.get(dotId);
       if (!clickedProv) return;
 
       if (variation === 'study') {
@@ -643,7 +838,9 @@ export default function App() {
         return;
       }
 
-      if (roundEnded || !currentQuestion) return;
+      if (roundEnded || !currentQuestion || currentQuestion.kind !== 'province-quiz') {
+        return;
+      }
       if (awaitingNext) {
         proceedNext();
         return;
@@ -656,11 +853,11 @@ export default function App() {
 
       if (currentClickTarget === 'province') {
         // Clicking the dot in a province-click question still counts cleanly for that province!
-        if (!hardMode && provinceResults.has(provinceId)) {
+        if (!hardMode && provinceResults.has(dotId)) {
           showToastMsg(`Already answered: ${clickedProv.id}`, 'info');
           return;
         }
-        if (provinceId === currentQuestion.province.id) {
+        if (dotId === currentQuestion.province.id) {
           recordCorrectAnswer(currentQuestion, clientX, clientY);
         } else {
           recordWrongGuess(
@@ -668,13 +865,13 @@ export default function App() {
             clientX,
             clientY,
             `Nope! That was ${clickedProv.id}.`,
-            provinceId,
+            dotId,
           );
         }
         return;
       }
 
-      if (!hardMode && dotResults.has(provinceId)) {
+      if (!hardMode && dotResults.has(dotId)) {
         showToastMsg(
           variation === 'mixed-map'
             ? `Already found: ${clickedProv.capital}`
@@ -684,7 +881,7 @@ export default function App() {
         return;
       }
 
-      if (provinceId === currentQuestion.province.id) {
+      if (dotId === currentQuestion.province.id) {
         recordCorrectAnswer(currentQuestion, clientX, clientY);
       } else {
         recordWrongGuess(
@@ -694,7 +891,7 @@ export default function App() {
           variation === 'mixed-map'
             ? `Nope! That dot is ${clickedProv.capital}.`
             : `Nope! That dot is ${clickedProv.capital} (${clickedProv.id}).`,
-          provinceId,
+          dotId,
         );
       }
     },
@@ -722,6 +919,20 @@ export default function App() {
       clientX: number,
       clientY: number,
     ) => {
+      if (variation === 'hucs') {
+        if (roundEnded || !currentQuestion) return;
+        if (awaitingNext) {
+          proceedNext();
+          return;
+        }
+        if (inputMethod === 'type') {
+          showToastMsg('Type the HUC name in the box above!', 'info');
+        } else {
+          showToastMsg('Click one of the HUC dots on the map!', 'info');
+        }
+        return;
+      }
+
       if (!provinceId) {
         showToastMsg(`${rawName} is not a province.`, 'info');
         return;
@@ -737,7 +948,9 @@ export default function App() {
         return;
       }
 
-      if (roundEnded || !currentQuestion) return;
+      if (roundEnded || !currentQuestion || currentQuestion.kind !== 'province-quiz') {
+        return;
+      }
       if (awaitingNext) {
         proceedNext();
         return;
@@ -801,17 +1014,23 @@ export default function App() {
     const trimmed = typedGuess.trim();
     if (!trimmed) return;
 
-    const answerType: 'province' | 'capital' =
-      currentQuestion.askKind === 'find-province' ||
-      currentQuestion.askKind === 'capital-to-province'
-        ? 'province'
-        : 'capital';
-
     const rect = promptBoxRef.current?.getBoundingClientRect();
     const popX = rect ? rect.left + rect.width / 2 : window.innerWidth / 2;
     const popY = rect ? rect.bottom + 8 : 220;
 
-    if (isTypedAnswerMatch(trimmed, currentQuestion.province, answerType)) {
+    let isMatch = false;
+    if (currentQuestion.kind === 'huc-quiz') {
+      isMatch = isTypedHucMatch(trimmed, currentQuestion.huc);
+    } else {
+      const answerType: 'province' | 'capital' =
+        currentQuestion.askKind === 'find-province' ||
+        currentQuestion.askKind === 'capital-to-province'
+          ? 'province'
+          : 'capital';
+      isMatch = isTypedAnswerMatch(trimmed, currentQuestion.province, answerType);
+    }
+
+    if (isMatch) {
       recordCorrectAnswer(currentQuestion, popX, popY);
     } else {
       setTypedGuess('');
@@ -841,7 +1060,7 @@ export default function App() {
   // Keyboard shortcuts (ignored while typing inside input)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showSummary || showRecords) return;
+      if (showSummary || showRecords || showMobileMenu) return;
       const isTypingInInput = document.activeElement?.tagName === 'INPUT';
       const key = e.key.toLowerCase();
 
@@ -866,6 +1085,7 @@ export default function App() {
     hintUsed,
     proceedNext,
     roundEnded,
+    showMobileMenu,
     showRecords,
     showSummary,
     variation,
@@ -884,26 +1104,67 @@ export default function App() {
   const nextMilestoneBonus =
     STREAK_BONUS_BASE * (Math.floor(streak / STREAK_STEP) + 1);
 
-  const reviewItems = useMemo(() => {
-    return queue
-      .map((q) => {
-        const kind = getQuestionTargetKind(q.askKind);
-        const res = questionResults.get(makeQuestionResultKey(q.province.id, kind));
-        if (!res || res.status === 'try1') return null;
-        return {
+  interface AppReviewItem extends SummaryReviewItem {
+    question: QuizQuestion;
+  }
+
+  const reviewItems = useMemo<AppReviewItem[]>(() => {
+    const items: AppReviewItem[] = [];
+    for (const q of queue) {
+      const targetId = getQuestionTargetId(q);
+      const kind = getQuestionTargetKind(q);
+      const itemKey = makeQuestionResultKey(targetId, kind);
+      const res = questionResults.get(itemKey);
+      if (!res || res.status === 'try1') continue;
+      if (q.kind === 'huc-quiz') {
+        items.push({
+          key: itemKey,
+          question: q,
+          huc: q.huc,
+          kind: 'huc',
+          status: res.status,
+          points: res.points,
+        });
+      } else {
+        items.push({
+          key: itemKey,
           question: q,
           province: q.province,
           kind: variation === 'mixed-map' ? kind : undefined,
           status: res.status,
           points: res.points,
-        };
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null);
+        });
+      }
+    }
+    return items;
   }, [questionResults, queue, variation]);
 
   // Prompt label & main text per variation/input
   const promptContent = useMemo(() => {
     if (!currentQuestion) return null;
+
+    if (currentQuestion.kind === 'huc-quiz') {
+      const { huc } = currentQuestion;
+      if (inputMethod === 'type') {
+        return {
+          badge: 'NAME HIGHLIGHTED HUC',
+          headline: 'WHICH CITY (HUC)?',
+          hint: `Area: ${huc.area} (${huc.region}) · Starts with "${huc.id[0]}"`,
+          sub: 'Name the Highly Urbanized City marked on the map',
+          placeholder: 'Type city name...',
+          answerText: `Answer: ${huc.id} (+0 pts)`,
+        };
+      }
+      return {
+        badge: 'FIND HUC ON MAP',
+        headline: huc.id,
+        hint: `Area clue: ${huc.area} · ${huc.region}`,
+        sub: 'Click the HUC dot on the map (zoom in for NCR/Cebu)',
+        placeholder: '',
+        answerText: `Answer: ${huc.id} · ${huc.area} (+0 pts)`,
+      };
+    }
+
     const { province, askKind } = currentQuestion;
     const displayCap = province.promptCapital || province.capital;
 
@@ -1001,12 +1262,54 @@ export default function App() {
     };
   }, [currentQuestion, inputMethod, variation]);
 
+  const recordSummaryText = isCustomRetry
+    ? 'Practice Run (Unranked)'
+    : currentScopeRecord
+      ? `Best: ${currentScopeRecord.bestScore} pts · Fastest: ${
+          currentScopeRecord.bestTimeMs !== null
+            ? formatMs(currentScopeRecord.bestTimeMs)
+            : '--:--.-'
+        }`
+      : `${getScopeLabel(scope, variation)} · No Record Yet`;
+
+  const mobileModeLine = `${
+    variation === 'study' ? 'Atlas Explore' : VARIATION_LABELS[variation]
+  } · ${getScopeLabel(scope, variation)}${
+    hardMode && variation !== 'study' ? ' · HARD' : ''
+  }`;
+
   return (
-    <div className="relative w-screen h-screen flex flex-col overflow-hidden bg-[#1b3b6f]">
+    <div className="relative w-screen h-[100dvh] flex flex-col overflow-hidden bg-[#1b3b6f]">
       {/* Top-Left HUD Column */}
-      <header className="absolute top-3 left-3 right-3 z-20 flex flex-col items-start gap-2 pointer-events-none">
-        {/* Top Control Dock */}
-        <div className="px-box px-3 py-2 flex flex-wrap items-center gap-2.5 pointer-events-auto max-w-full">
+      <header className="absolute top-2 left-2 right-2 md:top-3 md:left-3 md:right-3 z-20 flex flex-col items-start gap-1.5 md:gap-2 pointer-events-none">
+        {/* Mobile Slim Header Bar (< md) */}
+        <div className="px-box flex md:hidden w-full px-2.5 py-1.5 items-center justify-between gap-2 pointer-events-auto">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 bg-[#ffcd75] border-2 border-[#f4f4f4] flex items-center justify-center shrink-0 shadow-[inset_-2px_-2px_0_#c97e28,2px_2px_0_#0f0e17]">
+              <PixelSunMark />
+            </div>
+            <div className="min-w-0">
+              <h1 className="font-pixel-display text-[10px] text-[#ffcd75] leading-none truncate">
+                KABISERAS 82
+              </h1>
+              <p className="text-[15px] text-[#73eff7] leading-none mt-1 truncate">
+                {mobileModeLine}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowMobileMenu(true)}
+            className="px-btn px-btn-primary !min-h-[36px] !py-1.5 !px-3 shrink-0"
+            aria-label="Open game menu"
+          >
+            Menu
+          </button>
+        </div>
+
+        {/* Desktop Top Control Dock (>= md, unchanged) */}
+        <div className="px-box hidden md:flex px-3 py-2 flex-wrap items-center gap-2.5 pointer-events-auto max-w-full">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 bg-[#ffcd75] border-2 border-[#f4f4f4] flex items-center justify-center shadow-[inset_-2px_-2px_0_#c97e28,2px_2px_0_#0f0e17]">
               <PixelSunMark />
@@ -1028,8 +1331,12 @@ export default function App() {
               value={variation}
               onChange={(e) => {
                 const next = e.target.value as GameVariation;
+                const nextInput: InputMethod = next === 'hucs' ? 'type' : inputMethod;
+                if (next === 'hucs' && inputMethod !== 'type') {
+                  setInputMethod('type');
+                }
                 setVariation(next);
-                startRound(scope, next, inputMethod, null);
+                startRound(scope, next, nextInput, null);
               }}
             >
               {(Object.keys(VARIATION_LABELS) as Array<Exclude<GameVariation, 'study'>>).map(
@@ -1050,7 +1357,7 @@ export default function App() {
             >
               {(Object.keys(SCOPE_LABELS) as QuizScope[]).map((k) => (
                 <option key={k} value={k}>
-                  {SCOPE_LABELS[k]}
+                  {getScopeLabel(k, variation)}
                 </option>
               ))}
             </select>
@@ -1129,9 +1436,51 @@ export default function App() {
         </div>
 
         {/* Left HUD Column: Scoreboard + Compact Target Prompt Dock */}
-        <div className="flex flex-col items-stretch gap-2 pointer-events-none w-fit max-w-full max-md:w-full">
-          {/* Scoreboard */}
-          <div className="px-box px-3.5 py-2 pointer-events-auto flex flex-col">
+        <div className="flex flex-col items-stretch gap-1.5 md:gap-2 pointer-events-none w-full md:w-fit max-w-full">
+          {/* Mobile Compact 1-Row Score Strip (< md) */}
+          <div className="px-box grid md:hidden grid-cols-4 gap-1 px-2 py-1 pointer-events-auto text-center items-center">
+            <div className="flex flex-col items-center">
+              <span className="font-pixel-display text-[7px] text-[#94a3b8] leading-none mb-0.5">
+                SCORE
+              </span>
+              <span className="font-pixel-display text-[10px] text-[#ffcd75] tabular-nums leading-none">
+                {variation === 'study' ? '---' : score}
+              </span>
+            </div>
+            <div className="flex flex-col items-center">
+              <span className="font-pixel-display text-[7px] text-[#94a3b8] leading-none mb-0.5">
+                STAGE
+              </span>
+              <span className="font-pixel-display text-[10px] text-[#f4f4f4] tabular-nums leading-none">
+                {variation === 'study'
+                  ? `${PROVINCES.length}`
+                  : `${questionResults.size}/${queue.length}`}
+              </span>
+            </div>
+            <div className="flex flex-col items-center">
+              <span className="font-pixel-display text-[7px] text-[#94a3b8] leading-none mb-0.5">
+                STREAK
+              </span>
+              <span className="font-pixel-display text-[10px] text-[#a7f070] tabular-nums leading-none">
+                {variation === 'study' ? '-' : `${streak}/${STREAK_STEP}`}
+              </span>
+            </div>
+            <div className="flex flex-col items-center">
+              <span className="font-pixel-display text-[7px] text-[#94a3b8] leading-none mb-0.5">
+                TIME
+              </span>
+              <TimerDisplay
+                isRunning={timerRunning}
+                startTimeMs={timerStartMs}
+                finalMs={finalElapsedMs}
+                inactive={variation === 'study'}
+                className="text-[10px] leading-none"
+              />
+            </div>
+          </div>
+
+          {/* Desktop Scoreboard (>= md, unchanged) */}
+          <div className="px-box hidden md:flex px-3.5 py-2 pointer-events-auto flex-col">
             <div className="flex items-center justify-between gap-4 sm:gap-5">
               <div className="flex flex-col items-center">
                 <span className="font-pixel-display text-[8px] text-[#94a3b8] mb-1">
@@ -1195,54 +1544,46 @@ export default function App() {
             </div>
 
             <div className="border-t-2 border-dashed border-[#5a6988] mt-1.5 pt-1 text-center text-[15px] text-[#ffcd75] tabular-nums">
-              {isCustomRetry
-                ? 'Practice Run (Unranked)'
-                : currentScopeRecord
-                  ? `Best: ${currentScopeRecord.bestScore} pts · Fastest: ${
-                      currentScopeRecord.bestTimeMs !== null
-                        ? formatMs(currentScopeRecord.bestTimeMs)
-                        : '--:--.-'
-                    }`
-                  : `${SCOPE_LABELS[scope]} · No Record Yet`}
+              {recordSummaryText}
             </div>
           </div>
 
-          {/* Target Prompt Dock (matched to scoreboard width directly underneath) */}
+          {/* Target Prompt Dock (anchored at top directly below scoreboard on both mobile & desktop) */}
           <div
             ref={promptBoxRef}
-            className={`px-box w-0 min-w-full px-3.5 py-2 text-center pointer-events-auto ${
+            className={`px-box w-full md:w-0 md:min-w-full px-2.5 py-1.5 md:px-3.5 md:py-2 text-center pointer-events-auto ${
               shakePrompt ? 'px-shake' : ''
             }`}
           >
             {variation === 'study' ? (
               <>
-                <div className="font-pixel-display text-[8px] text-[#73eff7] mb-1">
+                <div className="font-pixel-display text-[8px] text-[#73eff7] mb-0.5 md:mb-1">
                   ATLAS EXPLORE MODE
                 </div>
-                <div className="font-pixel-display text-[13px] sm:text-[14px] text-[#f4f4f4] leading-snug">
-                  CLICK ANY PROVINCE OR DOT
+                <div className="font-pixel-display text-[12px] sm:text-[13px] md:text-[14px] text-[#f4f4f4] leading-snug">
+                  TAP ANY PROVINCE OR DOT
                 </div>
-                <div className="text-[17px] leading-tight text-[#ffcd75] mt-0.5">
-                  Hover or click to inspect capitals &amp; regions
+                <div className="text-[16px] md:text-[17px] leading-tight text-[#ffcd75] mt-0.5">
+                  Tap to inspect capitals &amp; regions
                 </div>
               </>
             ) : roundEnded || !currentQuestion || !promptContent ? (
               <>
-                <div className="font-pixel-display text-[8px] text-[#a7f070] mb-1">
+                <div className="font-pixel-display text-[8px] text-[#a7f070] mb-0.5 md:mb-1">
                   QUEST CLEARED
                 </div>
-                <div className="font-pixel-display text-[16px] text-[#ffcd75] tabular-nums">
+                <div className="font-pixel-display text-[14px] md:text-[16px] text-[#ffcd75] tabular-nums">
                   {score} PTS
                 </div>
-                <div className="text-[17px] leading-tight text-[#c0cbdc] mt-0.5 tabular-nums">
+                <div className="text-[16px] md:text-[17px] leading-tight text-[#c0cbdc] mt-0.5 tabular-nums">
                   Time: {formatMs(finalElapsedMs)} · 1st-try: {firstTryCount}/{queue.length}
                 </div>
               </>
             ) : (
               <>
-                <div className="flex items-center justify-between gap-2 mb-1">
+                <div className="flex items-center justify-between gap-2 mb-0.5 md:mb-1">
                   <span
-                    className={`font-pixel-display text-[8px] tabular-nums text-left leading-tight ${
+                    className={`font-pixel-display text-[7px] md:text-[8px] tabular-nums text-left leading-tight ${
                       hintUsed ? 'text-[#ffcd75]' : 'text-[#73eff7]'
                     }`}
                   >
@@ -1262,12 +1603,12 @@ export default function App() {
                   </span>
                 </div>
 
-                <div className="font-pixel-display text-[14px] sm:text-[16px] leading-snug text-[#f4f4f4] drop-shadow-[2px_2px_0_#0f0e17] break-words">
+                <div className="font-pixel-display text-[12px] sm:text-[14px] md:text-[16px] leading-snug text-[#f4f4f4] drop-shadow-[2px_2px_0_#0f0e17] break-words">
                   {promptContent.headline}
                 </div>
 
                 <div
-                  className={`text-[17px] leading-tight min-h-[20px] mt-0.5 ${
+                  className={`text-[15px] md:text-[17px] leading-tight min-h-[18px] mt-0.5 ${
                     awaitingNext ? 'text-[#ff4f69] font-bold' : 'text-[#ffcd75]'
                   }`}
                 >
@@ -1281,7 +1622,7 @@ export default function App() {
                 {inputMethod === 'type' && !awaitingNext && (
                   <form
                     onSubmit={handleTypedSubmit}
-                    className="mt-1.5 flex items-center justify-center gap-1.5"
+                    className="mt-1 md:mt-1.5 flex items-center justify-center gap-1.5"
                   >
                     <input
                       ref={inputRef}
@@ -1290,35 +1631,45 @@ export default function App() {
                       onChange={(e) => setTypedGuess(e.target.value)}
                       placeholder={promptContent.placeholder}
                       autoComplete="off"
+                      autoCapitalize="words"
                       spellCheck={false}
-                      className="px-input !py-1.5 !px-2.5 !text-[11px] flex-1 min-w-0"
+                      className="px-input md:!py-1.5 md:!px-2.5 md:!text-[11px] flex-1 min-w-0"
                     />
-                    <button type="submit" className="px-btn px-btn-primary !py-1.5 !px-2.5">
+                    <button
+                      type="submit"
+                      className="px-btn px-btn-primary !py-1.5 !px-3 shrink-0"
+                    >
                       Submit
                     </button>
                   </form>
                 )}
 
-                <div className="mt-1.5 flex flex-wrap items-center justify-center gap-1.5">
+                <div className="mt-1 md:mt-1.5 flex flex-wrap items-center justify-center gap-1.5">
                   {!awaitingNext ? (
                     <>
                       <button
                         type="button"
                         onClick={activateHint}
                         disabled={hintUsed}
-                        className="px-btn !py-1 !px-2.5"
+                        className="px-btn !min-h-[34px] md:!min-h-0 !py-1 !px-2.5"
                         title={
                           hintUsed
                             ? 'Hint already active (-50% pts on this question)'
                             : 'Show clue (-50% points on this question) (H)'
                         }
                       >
-                        {hintUsed ? 'Hint Used (-50%)' : 'Hint (-50% pts)'}
+                        {hintUsed ? (
+                          'Hint Used'
+                        ) : (
+                          <>
+                            Hint (-50%<span className="hidden sm:inline"> pts</span>)
+                          </>
+                        )}
                       </button>
                       <button
                         type="button"
                         onClick={() => revealAnswerAndPause(currentQuestion)}
-                        className="px-btn !py-1 !px-2.5"
+                        className="px-btn !min-h-[34px] md:!min-h-0 !py-1 !px-2.5"
                         title="Reveal answer for 0 points"
                       >
                         Give Up
@@ -1326,10 +1677,8 @@ export default function App() {
                       {inputMethod === 'type' && variation !== 'pairs' && (
                         <button
                           type="button"
-                          onClick={() =>
-                            mapRef.current?.focusProvince(currentQuestion.province.id)
-                          }
-                          className="px-btn !py-1 !px-2.5"
+                          onClick={() => focusQuestionTarget(currentQuestion)}
+                          className="px-btn !min-h-[34px] md:!min-h-0 !py-1 !px-2.5"
                           title="Center map on highlighted target"
                         >
                           Locate
@@ -1340,7 +1689,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => proceedNext()}
-                      className="px-btn px-btn-warn !py-1 !px-2.5"
+                      className="px-btn px-btn-warn !min-h-[34px] md:!min-h-0 !py-1 !px-3"
                     >
                       Next (Space)
                     </button>
@@ -1356,10 +1705,14 @@ export default function App() {
       <PhilippinePixelMap
         ref={mapRef}
         features={features}
+        dots={dots}
         mode={variation === 'study' ? 'study' : 'quiz'}
         showDots={showDotsOnMap}
+        hoverLinkProvince={variation !== 'hucs'}
         clickTarget={currentClickTarget}
+        activeIsland={activeIsland}
         activeProvinceIds={activeProvinceIds}
+        activeDotIds={activeDotIds}
         provinceResults={displayProvinceResults}
         dotResults={displayDotResults}
         revealedTarget={revealedTarget}
@@ -1368,7 +1721,7 @@ export default function App() {
         onLandClick={handleLandClick}
       />
 
-      {/* Legend */}
+      {/* Legend (Desktop only) */}
       <aside className="px-box absolute left-3 bottom-4 z-20 px-3 py-2.5 hidden md:flex flex-col gap-1 text-[17px]">
         <div className="flex items-center gap-2">
           <span className="w-3.5 h-3.5 bg-[#38b764] border-2 border-[#0f0e17] shrink-0" />
@@ -1399,37 +1752,40 @@ export default function App() {
         )}
       </aside>
 
-      {/* Map Island / Region Play Selector */}
+      {/* Map Island / Region Play Selector (Desktop bottom bar; on mobile inside Menu) */}
       <div
-        className="px-box absolute bottom-3 left-2 right-16 md:bottom-4 md:left-1/2 md:right-auto md:-translate-x-1/2 z-20 px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto max-w-[calc(100vw-80px)]"
+        className="px-box hidden md:flex absolute bottom-4 left-1/2 -translate-x-1/2 z-20 px-2 py-1.5 items-center gap-1.5 overflow-x-auto max-w-[calc(100vw-80px)]"
         role="group"
         aria-label="Play by island region"
       >
         <span className="font-pixel-display text-[8px] text-[#73eff7] px-1 shrink-0">
           PLAY:
         </span>
-        {(Object.keys(SCOPE_LABELS) as QuizScope[]).map((scopeKey) => (
-          <button
-            key={scopeKey}
-            type="button"
-            onClick={() => handleSelectScope(scopeKey)}
-            className={`px-btn !px-2.5 !py-1.5 ${
-              scope === scopeKey ? 'px-btn-active' : ''
-            }`}
-            title={`Play ${SCOPE_LABELS[scopeKey]}`}
-          >
-            {SCOPE_LABELS[scopeKey]}
-          </button>
-        ))}
+        {(Object.keys(SCOPE_LABELS) as QuizScope[]).map((scopeKey) => {
+          const label = getScopeLabel(scopeKey, variation);
+          return (
+            <button
+              key={scopeKey}
+              type="button"
+              onClick={() => handleSelectScope(scopeKey)}
+              className={`px-btn !px-2.5 !py-1.5 ${
+                scope === scopeKey ? 'px-btn-active' : ''
+              }`}
+              title={`Play ${label}`}
+            >
+              {label}
+            </button>
+          );
+        })}
       </div>
 
       {/* Zoom Controls */}
-      <div className="absolute right-3 bottom-4 z-20 flex flex-col gap-2">
-        <div className="px-box p-1.5 flex flex-col gap-1.5">
+      <div className="absolute right-2.5 bottom-3 md:right-3 md:bottom-4 z-20 flex flex-col gap-2">
+        <div className="px-box p-1 md:p-1.5 flex flex-col gap-1 md:gap-1.5">
           <button
             type="button"
             onClick={() => mapRef.current?.zoomBy(1.6)}
-            className="px-btn !px-2.5 !py-1.5"
+            className="px-btn !min-w-[38px] !px-2.5 !py-1.5"
             aria-label="Zoom in"
           >
             +
@@ -1437,7 +1793,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => mapRef.current?.zoomBy(1 / 1.6)}
-            className="px-btn !px-2.5 !py-1.5"
+            className="px-btn !min-w-[38px] !px-2.5 !py-1.5"
             aria-label="Zoom out"
           >
             -
@@ -1445,7 +1801,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => mapRef.current?.zoomToIsland('all')}
-            className="px-btn !px-2.5 !py-1.5"
+            className="px-btn !min-w-[38px] !px-2 !py-1.5"
             title="Reset Camera (R)"
           >
             RST
@@ -1472,7 +1828,7 @@ export default function App() {
       {/* Toast Feedback */}
       {toast && (
         <div
-          className={`px-box fixed bottom-[76px] left-1/2 -translate-x-1/2 z-30 px-3.5 py-2 font-pixel-display text-[10px] leading-relaxed max-w-[calc(100vw-32px)] text-center ${
+          className={`px-box fixed bottom-3 left-2.5 right-16 md:bottom-[76px] md:left-1/2 md:right-auto md:-translate-x-1/2 z-30 px-3 py-1.5 md:px-3.5 md:py-2 font-pixel-display text-[9px] md:text-[10px] leading-relaxed md:max-w-[calc(100vw-32px)] text-center ${
             toast.variant === 'good'
               ? '!border-[#a7f070] text-[#a7f070]'
               : toast.variant === 'warn'
@@ -1487,6 +1843,45 @@ export default function App() {
       )}
 
       {/* Modals */}
+      {showMobileMenu && (
+        <MobileMenuModal
+          variation={variation}
+          scope={scope}
+          inputMethod={inputMethod}
+          hardMode={hardMode}
+          soundEnabled={soundEnabled}
+          recordSummary={recordSummaryText}
+          onChangeVariation={(next) => {
+            const nextInput: InputMethod = next === 'hucs' ? 'type' : inputMethod;
+            if (next === 'hucs' && inputMethod !== 'type') {
+              setInputMethod('type');
+            }
+            setVariation(next);
+            startRound(scope, next, nextInput, null);
+          }}
+          onChangeScope={(nextScope) => {
+            setScope(nextScope);
+            startRound(nextScope, variation, inputMethod, null);
+            setShowMobileMenu(false);
+          }}
+          onChangeInputMethod={(nextInput) => {
+            if (inputMethod !== nextInput) {
+              setInputMethod(nextInput);
+              startRound(scope, variation, nextInput, null);
+            }
+          }}
+          onToggleHardMode={() => {
+            const nextHard = !hardMode;
+            setHardMode(nextHard);
+            startRound(scope, variation, inputMethod, null);
+          }}
+          onToggleSound={() => setSoundEnabled((s) => !s)}
+          onOpenRecords={() => setShowRecords(true)}
+          onRestart={() => startRound(scope, variation, inputMethod, null)}
+          onClose={() => setShowMobileMenu(false)}
+        />
+      )}
+
       {showSummary && (
         <SummaryModal
           score={score}

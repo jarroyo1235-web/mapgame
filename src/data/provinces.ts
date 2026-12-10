@@ -1,6 +1,12 @@
 export type IslandGroup = 'luzon' | 'visayas' | 'mindanao';
 export type QuizScope = 'all' | 'luzon' | 'visayas' | 'mindanao' | 'quick15';
-export type GameVariation = 'capitals' | 'provinces' | 'mixed-map' | 'pairs' | 'study';
+export type GameVariation =
+  | 'capitals'
+  | 'provinces'
+  | 'mixed-map'
+  | 'pairs'
+  | 'hucs'
+  | 'study';
 export type InputMethod = 'map' | 'type';
 export type ResultStatus = 'try1' | 'try2' | 'try3' | 'missed';
 
@@ -13,6 +19,16 @@ export interface ProvinceInfo {
   island: IslandGroup;
   lat: number;
   lng: number;
+}
+
+export interface HucInfo {
+  id: string;
+  area: string;
+  region: string;
+  island: IslandGroup;
+  lat: number;
+  lng: number;
+  aliases?: string[];
 }
 
 export interface ScopeRecord {
@@ -44,11 +60,24 @@ export const SCOPE_LABELS: Record<QuizScope, string> = {
   quick15: 'Quick 15',
 };
 
+const HUC_SCOPE_LABELS: Record<QuizScope, string> = {
+  all: 'All PH (33)',
+  luzon: 'Luzon (21)',
+  visayas: 'Visayas (6)',
+  mindanao: 'Mindanao (6)',
+  quick15: 'Quick 15',
+};
+
+export function getScopeLabel(scope: QuizScope, variation: GameVariation): string {
+  return variation === 'hucs' ? HUC_SCOPE_LABELS[scope] : SCOPE_LABELS[scope];
+}
+
 export const VARIATION_LABELS: Record<Exclude<GameVariation, 'study'>, string> = {
   capitals: 'Capitals (Base)',
   provinces: 'Provinces Only',
   'mixed-map': 'Mixed (Prov / Cap)',
   pairs: 'Prov <-> Capital',
+  hucs: 'HUCs (33 Cities)',
 };
 
 export const PROVINCES: ProvinceInfo[] = [
@@ -157,6 +186,54 @@ export const PROVINCES: ProvinceInfo[] = [
 
 export const PROVINCE_BY_ID = new Map<string, ProvinceInfo>(
   PROVINCES.map((p) => [p.id, p]),
+);
+
+// Official 33 Highly Urbanized Cities (HUCs) of the Philippines
+export const HUCS: HucInfo[] = [
+  // NCR (16)
+  { id: 'Manila', area: 'NCR · 1st District', region: 'NCR (Metro Manila)', island: 'luzon', lat: 14.5995, lng: 120.9842 },
+  { id: 'Mandaluyong', area: 'NCR · 2nd District', region: 'NCR (Metro Manila)', island: 'luzon', lat: 14.5794, lng: 121.0359 },
+  { id: 'Marikina', area: 'NCR · 2nd District', region: 'NCR (Metro Manila)', island: 'luzon', lat: 14.6507, lng: 121.1029 },
+  { id: 'Pasig', area: 'NCR · 2nd District', region: 'NCR (Metro Manila)', island: 'luzon', lat: 14.5764, lng: 121.0851 },
+  { id: 'Quezon City', area: 'NCR · 2nd District', region: 'NCR (Metro Manila)', island: 'luzon', lat: 14.6760, lng: 121.0437, aliases: ['qc', 'quezon'] },
+  { id: 'San Juan', area: 'NCR · 2nd District', region: 'NCR (Metro Manila)', island: 'luzon', lat: 14.6019, lng: 121.0355 },
+  { id: 'Caloocan', area: 'NCR · 3rd District', region: 'NCR (Metro Manila)', island: 'luzon', lat: 14.6571, lng: 120.9841 },
+  { id: 'Malabon', area: 'NCR · 3rd District', region: 'NCR (Metro Manila)', island: 'luzon', lat: 14.6681, lng: 120.9570 },
+  { id: 'Navotas', area: 'NCR · 3rd District', region: 'NCR (Metro Manila)', island: 'luzon', lat: 14.6667, lng: 120.9417 },
+  { id: 'Valenzuela', area: 'NCR · 3rd District', region: 'NCR (Metro Manila)', island: 'luzon', lat: 14.7011, lng: 120.9830 },
+  { id: 'Las Piñas', area: 'NCR · 4th District', region: 'NCR (Metro Manila)', island: 'luzon', lat: 14.4445, lng: 120.9939 },
+  { id: 'Makati', area: 'NCR · 4th District', region: 'NCR (Metro Manila)', island: 'luzon', lat: 14.5547, lng: 121.0244 },
+  { id: 'Muntinlupa', area: 'NCR · 4th District', region: 'NCR (Metro Manila)', island: 'luzon', lat: 14.4081, lng: 121.0415 },
+  { id: 'Parañaque', area: 'NCR · 4th District', region: 'NCR (Metro Manila)', island: 'luzon', lat: 14.4793, lng: 121.0198 },
+  { id: 'Pasay', area: 'NCR · 4th District', region: 'NCR (Metro Manila)', island: 'luzon', lat: 14.5378, lng: 121.0014 },
+  { id: 'Taguig', area: 'NCR · 4th District', region: 'NCR (Metro Manila)', island: 'luzon', lat: 14.5176, lng: 121.0509 },
+
+  // Luzon outside NCR (5)
+  { id: 'Baguio', area: 'Benguet', region: 'CAR', island: 'luzon', lat: 16.4023, lng: 120.5960 },
+  { id: 'Angeles', area: 'Pampanga', region: 'Region III (Central Luzon)', island: 'luzon', lat: 15.1450, lng: 120.5887 },
+  { id: 'Olongapo', area: 'Zambales', region: 'Region III (Central Luzon)', island: 'luzon', lat: 14.8292, lng: 120.2828 },
+  { id: 'Lucena', area: 'Quezon', region: 'Region IV-A (CALABARZON)', island: 'luzon', lat: 13.9372, lng: 121.6172 },
+  { id: 'Puerto Princesa', area: 'Palawan', region: 'Region IV-B (MIMAROPA)', island: 'luzon', lat: 9.7392, lng: 118.7353 },
+
+  // Visayas (6)
+  { id: 'Iloilo City', area: 'Iloilo', region: 'Region VI (Western Visayas)', island: 'visayas', lat: 10.7202, lng: 122.5621 },
+  { id: 'Bacolod', area: 'Negros Occidental', region: 'Negros Island Region', island: 'visayas', lat: 10.6765, lng: 122.9509 },
+  { id: 'Cebu City', area: 'Cebu', region: 'Region VII (Central Visayas)', island: 'visayas', lat: 10.3157, lng: 123.8854 },
+  { id: 'Mandaue', area: 'Cebu', region: 'Region VII (Central Visayas)', island: 'visayas', lat: 10.3236, lng: 123.9223 },
+  { id: 'Lapu-Lapu', area: 'Cebu (Mactan)', region: 'Region VII (Central Visayas)', island: 'visayas', lat: 10.3103, lng: 123.9494, aliases: ['lapulapu'] },
+  { id: 'Tacloban', area: 'Leyte', region: 'Region VIII (Eastern Visayas)', island: 'visayas', lat: 11.2445, lng: 125.0038 },
+
+  // Mindanao (6)
+  { id: 'Zamboanga City', area: 'Zamboanga del Sur', region: 'Region IX (Zamboanga)', island: 'mindanao', lat: 6.9214, lng: 122.0790 },
+  { id: 'Cagayan de Oro', area: 'Misamis Oriental', region: 'Region X (N. Mindanao)', island: 'mindanao', lat: 8.4542, lng: 124.6319, aliases: ['cdo'] },
+  { id: 'Iligan', area: 'Lanao del Norte', region: 'Region X (N. Mindanao)', island: 'mindanao', lat: 8.2280, lng: 124.2452 },
+  { id: 'Davao City', area: 'Davao del Sur', region: 'Region XI (Davao)', island: 'mindanao', lat: 7.0731, lng: 125.6128 },
+  { id: 'General Santos', area: 'South Cotabato', region: 'Region XII (SOCCSKSARGEN)', island: 'mindanao', lat: 6.1164, lng: 125.1716, aliases: ['gensan', 'gen san'] },
+  { id: 'Butuan', area: 'Agusan del Norte', region: 'Region XIII (Caraga)', island: 'mindanao', lat: 8.9475, lng: 125.5406 },
+];
+
+export const HUC_BY_ID = new Map<string, HucInfo>(
+  HUCS.map((h) => [h.id, h]),
 );
 
 const ALIASES: Record<string, string> = {
@@ -286,6 +363,30 @@ export function isTypedAnswerMatch(
     if (target.id === 'Cavite') accepted.add('trece martires city');
     if (target.id === 'La Union') accepted.add('san fernando ilocos');
     if (target.id === 'Pampanga') accepted.add('san fernando central luzon');
+  }
+
+  return accepted.has(guess);
+}
+
+export function isTypedHucMatch(rawInput: string, target: HucInfo): boolean {
+  const guess = normalizeGeoAnswer(rawInput);
+  if (!guess) return false;
+
+  const accepted = new Set<string>();
+  const base = normalizeGeoAnswer(target.id);
+  accepted.add(base);
+
+  if (base.endsWith(' city')) {
+    const stripped = base.replace(/\s+city$/, '').trim();
+    accepted.add(stripped);
+    accepted.add(`city of ${stripped}`);
+  } else {
+    accepted.add(`${base} city`);
+    accepted.add(`city of ${base}`);
+  }
+
+  for (const alias of target.aliases ?? []) {
+    accepted.add(normalizeGeoAnswer(alias));
   }
 
   return accepted.has(guess);
